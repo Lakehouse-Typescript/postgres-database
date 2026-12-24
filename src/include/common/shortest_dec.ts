@@ -1,0 +1,4 @@
+
+
+export const DOUBLE_SHORTEST_DECIMAL_LEN = 25;
+export const FLOAT_SHORTEST_DECIMAL_LEN = 16;

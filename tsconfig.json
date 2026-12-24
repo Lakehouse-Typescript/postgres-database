@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "lib": ["es2023", "es2024.sharedmemory"],
+    "types": ["node"], "allowImportingTsExtensions": true, "noEmit": true, "rootDir": "src",
+    "strict": false, "useDefineForClassFields": false, "strictNullChecks": false, "allowUnreachableCode": true, "allowUnusedLabels": true, "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,35 @@
+// Everything Postgres loads as a shared library, by library name.
+import { modules } from './runtime/io.ts';
+import * as plHandler from './pl/plpgsql/src/pl_handler.ts';
+import * as dictSnowball from './backend/snowball/dict_snowball.ts';
+import * as pgoutput from './backend/replication/pgoutput/pgoutput.ts';
+import * as pgrepack from './backend/replication/pgrepack/pgrepack.ts';
+import * as walreceiver from './backend/replication/libpqwalreceiver/libpqwalreceiver.ts';
+import * as cyrillic from './backend/utils/mb/conversion_procs/cyrillic/cyrillic.ts';
+import * as euc2004_sjis2004 from './backend/utils/mb/conversion_procs/euc2004_sjis2004/euc2004_sjis2004.ts';
+import * as euc_jp_and_sjis from './backend/utils/mb/conversion_procs/euc_jp_and_sjis/euc_jp_and_sjis.ts';
+import * as euc_tw_and_big5 from './backend/utils/mb/conversion_procs/euc_tw_and_big5/euc_tw_and_big5.ts';
+import * as latin2_and_win1250 from './backend/utils/mb/conversion_procs/latin2_and_win1250/latin2_and_win1250.ts';
+import * as utf8_and_big5 from './backend/utils/mb/conversion_procs/utf8_and_big5/utf8_and_big5.ts';
+import * as utf8_and_cyrillic from './backend/utils/mb/conversion_procs/utf8_and_cyrillic/utf8_and_cyrillic.ts';
+import * as utf8_and_euc2004 from './backend/utils/mb/conversion_procs/utf8_and_euc2004/utf8_and_euc2004.ts';
+import * as utf8_and_euc_cn from './backend/utils/mb/conversion_procs/utf8_and_euc_cn/utf8_and_euc_cn.ts';
+import * as utf8_and_euc_jp from './backend/utils/mb/conversion_procs/utf8_and_euc_jp/utf8_and_euc_jp.ts';
+import * as utf8_and_euc_kr from './backend/utils/mb/conversion_procs/utf8_and_euc_kr/utf8_and_euc_kr.ts';
+import * as utf8_and_euc_tw from './backend/utils/mb/conversion_procs/utf8_and_euc_tw/utf8_and_euc_tw.ts';
+import * as utf8_and_gb18030 from './backend/utils/mb/conversion_procs/utf8_and_gb18030/utf8_and_gb18030.ts';
+import * as utf8_and_gbk from './backend/utils/mb/conversion_procs/utf8_and_gbk/utf8_and_gbk.ts';
+import * as utf8_and_iso8859 from './backend/utils/mb/conversion_procs/utf8_and_iso8859/utf8_and_iso8859.ts';
+import * as utf8_and_iso8859_1 from './backend/utils/mb/conversion_procs/utf8_and_iso8859_1/utf8_and_iso8859_1.ts';
+import * as utf8_and_johab from './backend/utils/mb/conversion_procs/utf8_and_johab/utf8_and_johab.ts';
+import * as utf8_and_sjis from './backend/utils/mb/conversion_procs/utf8_and_sjis/utf8_and_sjis.ts';
+import * as utf8_and_sjis2004 from './backend/utils/mb/conversion_procs/utf8_and_sjis2004/utf8_and_sjis2004.ts';
+import * as utf8_and_uhc from './backend/utils/mb/conversion_procs/utf8_and_uhc/utf8_and_uhc.ts';
+import * as utf8_and_win from './backend/utils/mb/conversion_procs/utf8_and_win/utf8_and_win.ts';
+
+modules.set('plpgsql', [plHandler]);
+modules.set('dict_snowball', [dictSnowball]);
+modules.set('pgoutput', [pgoutput]);
+modules.set('pgrepack', [pgrepack]);
+modules.set('libpqwalreceiver', [walreceiver]);
+for (const [name, part] of Object.entries({ cyrillic, euc2004_sjis2004, euc_jp_and_sjis, euc_tw_and_big5, latin2_and_win1250, utf8_and_big5, utf8_and_cyrillic, utf8_and_euc2004, utf8_and_euc_cn, utf8_and_euc_jp, utf8_and_euc_kr, utf8_and_euc_tw, utf8_and_gb18030, utf8_and_gbk, utf8_and_iso8859, utf8_and_iso8859_1, utf8_and_johab, utf8_and_sjis, utf8_and_sjis2004, utf8_and_uhc, utf8_and_win })) modules.set(name, [part]);

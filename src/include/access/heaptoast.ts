@@ -1,0 +1,7 @@
+
+
+export const TOAST_INDEX_TARGET = 510;
+export const TOAST_TUPLE_TARGET = 2032;
+export const TOAST_TUPLE_TARGET_MAIN = 8160;
+export const TOAST_TUPLE_THRESHOLD = 2032;
+export const TOAST_MAX_CHUNK_SIZE = 1996;

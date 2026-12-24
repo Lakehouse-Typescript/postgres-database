@@ -1,0 +1,3 @@
+
+
+export const SPREAD_BITS_MULTIPLIER_32 = 2113665;

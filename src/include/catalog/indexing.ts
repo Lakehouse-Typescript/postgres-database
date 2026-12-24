@@ -1,0 +1,3 @@
+
+
+export const MAX_CATALOG_MULTI_INSERT_BYTES = 65535;

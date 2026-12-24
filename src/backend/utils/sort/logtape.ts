@@ -1,0 +1,1052 @@
+// logtape.c
+//   Management of "logical tapes" within temporary files.
+//
+// This module exists to support sorting via multiple merge passes (see
+// tuplesort.c).  Merging is an ideal algorithm for tape devices, but if
+// we implement it on disk by creating a separate file for each "tape",
+// there is an annoying problem: the peak space usage is at least twice
+// the volume of actual data to be sorted.  (This must be so because each
+// datum will appear in both the input and output tapes of the final
+// merge pass.)
+//
+// We can work around this problem by recognizing that any one tape
+// dataset (with the possible exception of the final output) is written
+// and read exactly once in a perfectly sequential manner.  Therefore,
+// a datum once read will not be required again, and we can recycle its
+// space for use by the new tape dataset(s) being generated.  In this way,
+// the total space usage is essentially just the actual data volume, plus
+// insignificant bookkeeping and start/stop overhead.
+//
+// Few OSes allow arbitrary parts of a file to be released back to the OS,
+// so we have to implement this space-recycling ourselves within a single
+// logical file.  logtape.c exists to perform this bookkeeping and provide
+// the illusion of N independent tape devices to tuplesort.c.  Note that
+// logtape.c itself depends on buffile.c to provide a "logical file" of
+// larger size than the underlying OS may support.
+//
+// For simplicity, we allocate and release space in the underlying file
+// in BLCKSZ-size blocks.  Space allocation boils down to keeping track
+// of which blocks in the underlying file belong to which logical tape,
+// plus any blocks that are free (recycled and not yet reused).
+// The blocks in each logical tape form a chain, with a prev- and next-
+// pointer in each block.
+//
+// The initial write pass is guaranteed to fill the underlying file
+// perfectly sequentially, no matter how data is divided into logical tapes.
+// Once we begin merge passes, the access pattern becomes considerably
+// less predictable --- but the seeking involved should be comparable to
+// what would happen if we kept each logical tape in a separate file,
+// so there's no serious performance penalty paid to obtain the space
+// savings of recycling.  We try to localize the write accesses by always
+// writing to the lowest-numbered free block when we have a choice; it's
+// not clear this helps much, but it can't hurt.  (XXX perhaps a LIFO
+// policy for free blocks would be better?)
+//
+// To further make the I/Os more sequential, we can use a larger buffer
+// when reading, and read multiple blocks from the same tape in one go,
+// whenever the buffer becomes empty.
+//
+// To support the above policy of writing to the lowest free block, the
+// freelist is a min heap.
+//
+// Since all the bookkeeping and buffer memory is allocated with palloc(),
+// and the underlying file(s) are made with OpenTemporaryFile, all resources
+// for a logical tape set are certain to be cleaned up even if processing
+// is aborted by ereport(ERROR).  To avoid confusion, the caller should take
+// care that all calls for a single LogicalTapeSet are made in the same
+// palloc context.
+//
+// To support parallel sort operations involving coordinated callers to
+// tuplesort.c routines across multiple workers, it is necessary to
+// concatenate each worker BufFile/tapeset into one single logical tapeset
+// managed by the leader.  Workers should have produced one final
+// materialized tape (their entire output) when this happens in leader.
+// There will always be the same number of runs as input tapes, and the same
+// number of input tapes as participants (worker Tuplesortstates).
+//
+// Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+// Portions Copyright (c) 1994, Regents of the University of California
+//
+// IDENTIFICATION
+//   src/backend/utils/sort/logtape.c
+import { BufFileAppend, BufFileClose, BufFileCreateFileSet, BufFileCreateTemp, BufFileExportFileSet, BufFileOpenFileSet, BufFileReadExact, BufFileSeekBlock, BufFileSize, BufFileWrite } from '../../storage/file/buffile.ts';
+import { pg_itoa } from '../adt/numutils.ts';
+import { errcode_for_file_access, errmsg } from '../error/elog.ts';
+import { PGIOAlignedBlock } from '../../../include/c.ts';
+import { BLCKSZ } from '../../../include/pg_config.ts';
+import { O_RDONLY } from '../../../include/system.ts';
+import { MaxAllocSize } from '../../../include/utils/memutils.ts';
+import { Arr, Layout, Mem, Ptr, Struct, View, allocator, asView, copyAs, elemAt, memset, newBytes, numbers, putBlock, reallocArr, reserve, reserved, takeBlock, toInt16, typed, wordCode } from '../../../runtime/c.ts';
+import { elog, ereport } from '../../../runtime/error.ts';
+import { palloc, pfree } from '../../../runtime/memory.ts';
+import type { BufFile } from '../../storage/file/buffile.ts';
+import type { SharedFileSet } from '../../../include/storage/sharedfileset.ts';
+import type { TapeShare } from '../../../include/utils/logtape.ts';
+
+export const TAPE_WRITE_PREALLOC_MIN = 8;
+export const TAPE_WRITE_PREALLOC_MAX = 128;
+export const TapeBlockPayloadSize = 8176;
+
+/**
+ * A TapeBlockTrailer is stored at the end of each BLCKSZ block.
+ *
+ * The first block of a tape has prev == -1.  The last block of a tape
+ * stores the number of valid bytes on the block, inverted, in 'next'
+ * Therefore next < 0 indicates the last block.
+ */
+export class TapeBlockTrailer extends View {
+  constructor(m: Mem, o: number) { super(); this.$m = m; this.$o = o; }
+  get prev(): bigint { return this.$m.getI64(this.$o); }
+  set prev(v: bigint) { this.$m.setI64(this.$o, v); }
+  get next(): bigint { return this.$m.getI64(this.$o + 8); }
+  set next(v: bigint) { this.$m.setI64(this.$o + 8, v); }
+  static of(p: any): TapeBlockTrailer { return p === null || p.constructor === TapeBlockTrailer ? p : p.$m !== undefined ? new TapeBlockTrailer(p.$m, p.$o) : asView(TapeBlockTrailer, p); }
+  static at(p: Ptr, i: number): TapeBlockTrailer { return new TapeBlockTrailer(p.$m, p.$o + i * 16); }
+  static from(p: Ptr, n: number): TapeBlockTrailer { return new TapeBlockTrailer(p.$m, p.$o + n); }
+  static alloc(n: number = 16): TapeBlockTrailer { const o = reserve(n); return new TapeBlockTrailer(reserved, o); }
+  static palloc(n: number = 16): TapeBlockTrailer { const o = allocator.take(allocator.current(), n); return new TapeBlockTrailer(reserved, o); }
+  static $size = 16;
+}
+
+/**
+ * This data structure represents a single "logical tape" within the set
+ * of logical tapes stored in the same file.
+ *
+ * While writing, we hold the current partially-written data block in the
+ * buffer.  While reading, we can hold multiple blocks in the buffer.  Note
+ * that we don't retain the trailers of a block when it's read into the
+ * buffer.  The buffer therefore contains one large contiguous chunk of data
+ * from the tape.
+ */
+export class LogicalTape extends Struct {
+  /** tape set this tape is part of */
+  tapeSet: LogicalTapeSet = null;
+  /** T while in write phase */
+  writing: boolean = false;
+  /** T if blocks should not be freed when read */
+  frozen: boolean = false;
+  /** does buffer need to be written? */
+  dirty: boolean = false;
+  firstBlockNumber: bigint = 0n;
+  curBlockNumber: bigint = 0n;
+  nextBlockNumber: bigint = 0n;
+  offsetBlockNumber: bigint = 0n;
+  /** physical buffer (separately palloc'd) */
+  buffer: Ptr = null;
+  /** allocated size of the buffer */
+  buffer_size: number = 0;
+  /** highest useful, safe buffer_size */
+  max_size: number = 0;
+  /** next read/write position in buffer */
+  pos: number = 0;
+  /** total # of valid bytes in buffer */
+  nbytes: number = 0;
+  prealloc: Arr<bigint> = null;
+  /** number of elements in list */
+  nprealloc: number = 0;
+  /** number of elements list can hold */
+  prealloc_size: number = 0;
+  $copy(s: any): void { this.tapeSet = s.tapeSet; this.writing = s.writing; this.frozen = s.frozen; this.dirty = s.dirty; this.firstBlockNumber = s.firstBlockNumber; this.curBlockNumber = s.curBlockNumber; this.nextBlockNumber = s.nextBlockNumber; this.offsetBlockNumber = s.offsetBlockNumber; this.buffer = s.buffer; this.buffer_size = s.buffer_size; this.max_size = s.max_size; this.pos = s.pos; this.nbytes = s.nbytes; this.prealloc = s.prealloc; this.nprealloc = s.nprealloc; this.prealloc_size = s.prealloc_size; }
+  $clear(): void { this.tapeSet = null; this.writing = false; this.frozen = false; this.dirty = false; this.firstBlockNumber = 0n; this.curBlockNumber = 0n; this.nextBlockNumber = 0n; this.offsetBlockNumber = 0n; this.buffer = null; this.buffer_size = 0; this.max_size = 0; this.pos = 0; this.nbytes = 0; this.prealloc = null; this.nprealloc = 0; this.prealloc_size = 0; }
+  static at(p: LogicalTape, i: number): LogicalTape { const a = p.$arr; if (a !== undefined) { const x = a[p.$idx + i]; if (x !== undefined) return x as any; } return elemAt(p, i); }
+  static $size = 88;
+  static $layout: Layout = [["tapeSet", 0, "ptr", 0], ["writing", 8, "bool", 0], ["frozen", 9, "bool", 0], ["dirty", 10, "bool", 0], ["firstBlockNumber", 16, "i64", 0], ["curBlockNumber", 24, "i64", 0], ["nextBlockNumber", 32, "i64", 0], ["offsetBlockNumber", 40, "i64", 0], ["buffer", 48, "ptr", 0], ["buffer_size", 56, "i32", 0], ["max_size", 60, "i32", 0], ["pos", 64, "i32", 0], ["nbytes", 68, "i32", 0], ["prealloc", 72, "ptr", 0], ["nprealloc", 80, "i32", 0], ["prealloc_size", 84, "i32", 0]];
+}
+
+/**
+ * This data structure represents a set of related "logical tapes" sharing
+ * space in a single underlying file.  (But that "file" may be multiple files
+ * if needed to escape OS limits on file size; buffile.c handles that for us.)
+ * Tapes belonging to a tape set can be created and destroyed on-the-fly, on
+ * demand.
+ */
+export class LogicalTapeSet extends Struct {
+  /** underlying file for whole tape set */
+  pfile: BufFile = null;
+  fileset: SharedFileSet = null;
+  /** worker # if shared, -1 for leader/serial */
+  worker: number = 0;
+  /** # of blocks allocated */
+  nBlocksAllocated: bigint = 0n;
+  /** # of blocks used in underlying file */
+  nBlocksWritten: bigint = 0n;
+  /** # of "hole" blocks left */
+  nHoleBlocks: bigint = 0n;
+  /** are we remembering free blocks? */
+  forgetFreeSpace: boolean = false;
+  /** resizable array holding minheap */
+  freeBlocks: Arr<bigint> = null;
+  /** # of currently free blocks */
+  nFreeBlocks: bigint = 0n;
+  /** current allocated length of freeBlocks[] */
+  freeBlocksLen: number = 0;
+  /** preallocate write blocks? */
+  enable_prealloc: boolean = false;
+  $copy(s: any): void { this.pfile = s.pfile; this.fileset = s.fileset; this.worker = s.worker; this.nBlocksAllocated = s.nBlocksAllocated; this.nBlocksWritten = s.nBlocksWritten; this.nHoleBlocks = s.nHoleBlocks; this.forgetFreeSpace = s.forgetFreeSpace; this.freeBlocks = s.freeBlocks; this.nFreeBlocks = s.nFreeBlocks; this.freeBlocksLen = s.freeBlocksLen; this.enable_prealloc = s.enable_prealloc; }
+  $clear(): void { this.pfile = null; this.fileset = null; this.worker = 0; this.nBlocksAllocated = 0n; this.nBlocksWritten = 0n; this.nHoleBlocks = 0n; this.forgetFreeSpace = false; this.freeBlocks = null; this.nFreeBlocks = 0n; this.freeBlocksLen = 0; this.enable_prealloc = false; }
+  static at(p: LogicalTapeSet, i: number): LogicalTapeSet { const a = p.$arr; if (a !== undefined) { const x = a[p.$idx + i]; if (x !== undefined) return x as any; } return elemAt(p, i); }
+  static $size = 88;
+  static $layout: Layout = [["pfile", 0, "ptr", 0], ["fileset", 8, "ptr", 0], ["worker", 16, "i32", 0], ["nBlocksAllocated", 24, "i64", 0], ["nBlocksWritten", 32, "i64", 0], ["nHoleBlocks", 40, "i64", 0], ["forgetFreeSpace", 48, "bool", 0], ["freeBlocks", 56, "ptr", 0], ["nFreeBlocks", 64, "i64", 0], ["freeBlocksLen", 72, "un64", 0], ["enable_prealloc", 80, "bool", 0]];
+}
+
+/** For error reports. */
+const $c = 'logtape.c';
+
+// A TapeBlockTrailer is stored at the end of each BLCKSZ block.
+//
+// The first block of a tape has prev == -1.  The last block of a tape
+// stores the number of valid bytes on the block, inverted, in 'next'
+// Therefore next < 0 indicates the last block.
+
+// previous block on this tape, or -1 on first
+// block
+
+// next block on this tape, or # of valid
+// bytes on last block (if < 0)
+
+// When multiple tapes are being written to concurrently (as in HashAgg),
+// avoid excessive fragmentation by preallocating block numbers to individual
+// tapes. Each preallocation doubles in size starting at
+// TAPE_WRITE_PREALLOC_MIN blocks up to TAPE_WRITE_PREALLOC_MAX blocks.
+//
+// No filesystem operations are performed for preallocation; only the block
+// numbers are reserved. This may lead to sparse writes, which will cause
+// ltsWriteBlock() to fill in holes with zeros.
+
+// This data structure represents a single "logical tape" within the set
+// of logical tapes stored in the same file.
+//
+// While writing, we hold the current partially-written data block in the
+// buffer.  While reading, we can hold multiple blocks in the buffer.  Note
+// that we don't retain the trailers of a block when it's read into the
+// buffer.  The buffer therefore contains one large contiguous chunk of data
+// from the tape.
+
+// tape set this tape is part of
+
+// T while in write phase
+
+// T if blocks should not be freed when read
+
+// does buffer need to be written?
+
+// Block numbers of the first, current, and next block of the tape.
+//
+// The "current" block number is only valid when writing, or reading from
+// a frozen tape.  (When reading from an unfrozen tape, we use a larger
+// read buffer that holds multiple blocks, so the "current" block is
+// ambiguous.)
+//
+// When concatenation of worker tape BufFiles is performed, an offset to
+// the first block in the unified BufFile space is applied during reads.
+
+// Buffer for current data block(s).
+
+// physical buffer (separately palloc'd)
+
+// allocated size of the buffer
+
+// highest useful, safe buffer_size
+
+// next read/write position in buffer
+
+// total # of valid bytes in buffer
+
+// Preallocated block numbers are held in an array sorted in descending
+// order; blocks are consumed from the end of the array (lowest block
+// numbers first).
+
+// number of elements in list
+
+// number of elements list can hold
+
+// This data structure represents a set of related "logical tapes" sharing
+// space in a single underlying file.  (But that "file" may be multiple files
+// if needed to escape OS limits on file size; buffile.c handles that for us.)
+// Tapes belonging to a tape set can be created and destroyed on-the-fly, on
+// demand.
+
+// underlying file for whole tape set
+
+// worker # if shared, -1 for leader/serial
+
+// File size tracking.  nBlocksWritten is the size of the underlying file,
+// in BLCKSZ blocks.  nBlocksAllocated is the number of blocks allocated
+// by ltsReleaseBlock(), and it is always greater than or equal to
+// nBlocksWritten.  Blocks between nBlocksAllocated and nBlocksWritten are
+// blocks that have been allocated for a tape, but have not been written
+// to the underlying file yet.  nHoleBlocks tracks the total number of
+// blocks that are in unused holes between worker spaces following BufFile
+// concatenation.
+
+// # of blocks allocated
+
+// # of blocks used in underlying file
+
+// # of "hole" blocks left
+
+// We store the numbers of recycled-and-available blocks in freeBlocks[].
+// When there are no such blocks, we extend the underlying file.
+//
+// If forgetFreeSpace is true then any freed blocks are simply forgotten
+// rather than being remembered in freeBlocks[].  See notes for
+// LogicalTapeSetForgetFreeSpace().
+
+// are we remembering free blocks?
+
+// resizable array holding minheap
+
+// # of currently free blocks
+
+// current allocated length of freeBlocks[]
+
+// preallocate write blocks?
+
+/**
+ * Write a block-sized buffer to the specified block of the underlying file.
+ *
+ * No need for an error return convention; we ereport() on any error.
+ */
+export function ltsWriteBlock(lts: LogicalTapeSet, blocknum: bigint, buffer: any): void {
+  // BufFile does not support "holes", so if we're about to write a block
+  // that's past the current end of file, fill the space between the current
+  // end of file and the target block with zeros.
+  //
+  // This can happen either when tapes preallocate blocks; or for the last
+  // block of a tape which might not have been flushed.
+  //
+  // Note that BufFile concatenation can leave "holes" in BufFile between
+  // worker-owned block ranges.  These are tracked for reporting purposes
+  // only.  We never read from nor write to these hole blocks, and so they
+  // are not considered here.
+  while (blocknum > lts.nBlocksWritten) {
+    const zerobuf = PGIOAlignedBlock.alloc();
+    memset(zerobuf.data, 0, PGIOAlignedBlock.$size);
+    ltsWriteBlock(lts, lts.nBlocksWritten, zerobuf.data);
+  }
+  // Write the requested block
+  if (BufFileSeekBlock(lts.pfile, blocknum) !== 0) {
+    throw ereport(21, $c, 264, 'ltsWriteBlock')(errcode_for_file_access(), errmsg("could not seek to block %ld of temporary file", blocknum));
+  }
+  BufFileWrite(lts.pfile, buffer, BLCKSZ);
+  // Update nBlocksWritten, if we extended the file
+  if (blocknum === lts.nBlocksWritten) {
+    lts.nBlocksWritten++;
+  }
+}
+
+/**
+ * Read a block-sized buffer from the specified block of the underlying file.
+ *
+ * No need for an error return convention; we ereport() on any error.   This
+ * module should never attempt to read a block it doesn't know is there.
+ */
+export function ltsReadBlock(lts: LogicalTapeSet, blocknum: bigint, buffer: any): void {
+  if (BufFileSeekBlock(lts.pfile, blocknum) !== 0) {
+    throw ereport(21, $c, 285, 'ltsReadBlock')(errcode_for_file_access(), errmsg("could not seek to block %ld of temporary file", blocknum));
+  }
+  BufFileReadExact(lts.pfile, buffer, BLCKSZ);
+}
+
+/**
+ * Read as many blocks as we can into the per-tape buffer.
+ *
+ * Returns true if anything was read, 'false' on EOF.
+ */
+export function ltsReadFillBuffer(lt: LogicalTape): boolean {
+  lt.pos = 0;
+  lt.nbytes = 0;
+  do {
+    const thisbuf: Ptr = lt.buffer.$add(lt.nbytes);
+    let datablocknum: bigint = lt.nextBlockNumber;
+    // Fetch next block number
+    if (datablocknum === -1n) {
+      break;
+    }
+    // EOF
+    // Apply worker offset, needed for leader tapesets
+    datablocknum = BigInt.asIntN(64, datablocknum + lt.offsetBlockNumber);
+    // Read the block
+    ltsReadBlock(lt.tapeSet, datablocknum, thisbuf);
+    if (!lt.frozen) {
+      ltsReleaseBlock(lt.tapeSet, datablocknum);
+    }
+    lt.curBlockNumber = lt.nextBlockNumber;
+    lt.nbytes = Number(BigInt.asIntN(32, BigInt.asUintN(64, BigInt.asUintN(64, BigInt(lt.nbytes)) + (TapeBlockTrailer.from(thisbuf, 8176).next < 0n ? BigInt.asIntN(64, -TapeBlockTrailer.from(thisbuf, 8176).next) : 8176n))));
+    if (TapeBlockTrailer.from(thisbuf, 8176).next < 0n) {
+      lt.nextBlockNumber = -1n;
+      // EOF
+      break;
+    } else {
+      lt.nextBlockNumber = TapeBlockTrailer.from(thisbuf, 8176).next;
+    }
+    // Advance to next block, if we have buffer space left
+  } while (lt.buffer_size - lt.nbytes > BLCKSZ);
+  return lt.nbytes > 0;
+}
+
+export function left_offset(i: bigint): bigint {
+  return BigInt.asUintN(64, BigInt.asUintN(64, 2n * i) + 1n);
+}
+
+export function right_offset(i: bigint): bigint {
+  return BigInt.asUintN(64, BigInt.asUintN(64, 2n * i) + 2n);
+}
+
+export function parent_offset(i: bigint): bigint {
+  return BigInt.asUintN(64, i - 1n) / 2n;
+}
+
+/** Get the next block for writing. */
+export function ltsGetBlock(lts: LogicalTapeSet, lt: LogicalTape): bigint {
+  if (lts.enable_prealloc) {
+    return ltsGetPreallocBlock(lts, lt);
+  } else {
+    return ltsGetFreeBlock(lts);
+  }
+}
+
+/**
+ * Select the lowest currently unused block from the tape set's global free
+ * list min heap.
+ */
+export function ltsGetFreeBlock(lts: LogicalTapeSet): bigint {
+  const heap: Arr<bigint> = lts.freeBlocks;
+  let blocknum: bigint = 0n;
+  let heapsize: bigint = 0n;
+  let holeval: bigint = 0n;
+  let holepos: bigint = 0n;
+  // freelist empty; allocate a new block
+  if (lts.nFreeBlocks === 0n) {
+    return lts.nBlocksAllocated++;
+  }
+  // easy if heap contains one element
+  if (lts.nFreeBlocks === 1n) {
+    lts.nFreeBlocks--;
+    return lts.freeBlocks[0];
+  }
+  // remove top of minheap
+  blocknum = heap[0];
+  // we'll replace it with end of minheap array
+  holeval = heap[Number(--lts.nFreeBlocks)];
+  // sift down
+  holepos = 0n; // holepos is where the "hole" is
+  heapsize = lts.nFreeBlocks;
+  while (true) {
+    const left: bigint = left_offset(holepos);
+    const right: bigint = right_offset(holepos);
+    let min_child: bigint = 0n;
+    if (left < BigInt.asUintN(64, heapsize) && right < BigInt.asUintN(64, heapsize)) {
+      min_child = heap[Number(left)] < heap[Number(right)] ? left : right;
+    } else if (left < BigInt.asUintN(64, heapsize)) {
+      min_child = left;
+    } else if (right < BigInt.asUintN(64, heapsize)) {
+      min_child = right;
+    } else {
+      break;
+    }
+    if (heap[Number(min_child)] >= holeval) {
+      break;
+    }
+    heap[Number(holepos)] = heap[Number(min_child)];
+    holepos = min_child;
+  }
+  heap[Number(holepos)] = holeval;
+  return blocknum;
+}
+
+/**
+ * Return the lowest free block number from the tape's preallocation list.
+ * Refill the preallocation list with blocks from the tape set's free list if
+ * necessary.
+ */
+export function ltsGetPreallocBlock(lts: LogicalTapeSet, lt: LogicalTape): bigint {
+  // sorted in descending order, so return the last element
+  if (lt.nprealloc > 0) {
+    return lt.prealloc[--lt.nprealloc];
+  }
+  if (lt.prealloc === null) {
+    lt.prealloc_size = TAPE_WRITE_PREALLOC_MIN;
+    lt.prealloc = numbers(BigInt64Array, lt.prealloc_size);
+  } else if (lt.prealloc_size < TAPE_WRITE_PREALLOC_MAX) {
+    // when the preallocation list runs out, double the size
+    lt.prealloc_size = lt.prealloc_size * 2;
+    if (lt.prealloc_size > TAPE_WRITE_PREALLOC_MAX) {
+      lt.prealloc_size = TAPE_WRITE_PREALLOC_MAX;
+    }
+    lt.prealloc = reallocArr(lt.prealloc, "i64", 8 * lt.prealloc_size);
+  }
+  // refill preallocation list
+  lt.nprealloc = lt.prealloc_size;
+  for (let i: number = lt.nprealloc; i > 0; i--) {
+    lt.prealloc[i - 1] = ltsGetFreeBlock(lts);
+    // verify descending order
+  }
+  return lt.prealloc[--lt.nprealloc];
+}
+
+/** Return a block# to the freelist. */
+export function ltsReleaseBlock(lts: LogicalTapeSet, blocknum: bigint): void {
+  let heap: Arr<bigint> = null;
+  let holepos: bigint = 0n;
+  // Do nothing if we're no longer interested in remembering free space.
+  if (lts.forgetFreeSpace) {
+    return;
+  }
+  // Enlarge freeBlocks array if full.
+  if (Number(lts.nFreeBlocks) >= lts.freeBlocksLen) {
+    // If the freelist becomes very large, just return and leak this free
+    // block.
+    if (lts.freeBlocksLen * 2 * 8 > MaxAllocSize) {
+      return;
+    }
+    lts.freeBlocksLen *= 2;
+    lts.freeBlocks = reallocArr(lts.freeBlocks, "i64", lts.freeBlocksLen * 8);
+  }
+  // create a "hole" at end of minheap array
+  heap = lts.freeBlocks;
+  holepos = BigInt.asUintN(64, lts.nFreeBlocks);
+  lts.nFreeBlocks++;
+  // sift up to insert blocknum
+  while (holepos !== 0n) {
+    const parent: bigint = parent_offset(holepos);
+    if (heap[Number(parent)] < blocknum) {
+      break;
+    }
+    heap[Number(holepos)] = heap[Number(parent)];
+    holepos = parent;
+  }
+  heap[Number(holepos)] = blocknum;
+}
+
+/**
+ * Lazily allocate and initialize the read buffer. This avoids waste when many
+ * tapes are open at once, but not all are active between rewinding and
+ * reading.
+ */
+export function ltsInitReadBuffer(lt: LogicalTape): void {
+  lt.buffer = palloc(lt.buffer_size);
+  // Read the first block, or reset if tape is empty
+  lt.nextBlockNumber = lt.firstBlockNumber;
+  lt.pos = 0;
+  lt.nbytes = 0;
+  ltsReadFillBuffer(lt);
+}
+
+/**
+ * Create a tape set, backed by a temporary underlying file.
+ *
+ * The tape set is initially empty. Use LogicalTapeCreate() to create
+ * tapes in it.
+ *
+ * In a single-process sort, pass NULL argument for fileset, and -1 for
+ * worker.
+ *
+ * In a parallel sort, parallel workers pass the shared fileset handle and
+ * their own worker number.  After the workers have finished, create the
+ * tape set in the leader, passing the shared fileset handle and -1 for
+ * worker, and use LogicalTapeImport() to import the worker tapes into it.
+ *
+ * Currently, the leader will only import worker tapes into the set, it does
+ * not create tapes of its own, although in principle that should work.
+ *
+ * If preallocate is true, blocks for each individual tape are allocated in
+ * batches.  This avoids fragmentation when writing multiple tapes at the
+ * same time.
+ */
+export function LogicalTapeSetCreate(preallocate: boolean, fileset: SharedFileSet, worker: number): LogicalTapeSet {
+  let lts: LogicalTapeSet = null;
+  // Create top-level struct including per-tape LogicalTape structs.
+  lts = new LogicalTapeSet();
+  lts.nBlocksAllocated = 0n;
+  lts.nBlocksWritten = 0n;
+  lts.nHoleBlocks = 0n;
+  lts.forgetFreeSpace = false;
+  lts.freeBlocksLen = 32; // reasonable initial guess
+  lts.freeBlocks = numbers(BigInt64Array, lts.freeBlocksLen);
+  lts.nFreeBlocks = 0n;
+  lts.enable_prealloc = preallocate;
+  lts.fileset = fileset;
+  lts.worker = worker;
+  // Create temp BufFile storage as required.
+  //
+  // In leader, we hijack the BufFile of the first tape that's imported, and
+  // concatenate the BufFiles of any subsequent tapes to that. Hence don't
+  // create a BufFile here. Things are simpler for the worker case and the
+  // serial case, though.  They are generally very similar -- workers use a
+  // shared fileset, whereas serial sorts use a conventional serial BufFile.
+  if (fileset !== null && worker === -1) {
+    lts.pfile = null;
+  } else if (fileset) {
+    const filename = newBytes(1024);
+    pg_itoa(toInt16(worker), filename);
+    lts.pfile = BufFileCreateFileSet(fileset, filename);
+  } else {
+    lts.pfile = BufFileCreateTemp(false);
+  }
+  return lts;
+}
+
+/**
+ * Claim ownership of a logical tape from an existing shared BufFile.
+ *
+ * Caller should be leader process.  Though tapes are marked as frozen in
+ * workers, they are not frozen when opened within leader, since unfrozen tapes
+ * use a larger read buffer. (Frozen tapes have smaller read buffer, optimized
+ * for random access.)
+ */
+export function LogicalTapeImport(lts: LogicalTapeSet, worker: number, shared: TapeShare): LogicalTape {
+  let lt: LogicalTape = null;
+  let tapeblocks: bigint = 0n;
+  let file: BufFile = null;
+  let filesize: bigint = 0n;
+  lt = ltsCreateTape(lts);
+  const filename = newBytes(1024);
+  // build concatenated view of all buffiles, remembering the block number
+  // where each source file begins.
+  pg_itoa(toInt16(worker), filename);
+  file = BufFileOpenFileSet(lts.fileset, filename, O_RDONLY, false);
+  filesize = BufFileSize(file);
+  // Stash first BufFile, and concatenate subsequent BufFiles to that. Store
+  // block offset into each tape as we go.
+  lt.firstBlockNumber = shared.firstblocknumber;
+  if (lts.pfile === null) {
+    lts.pfile = file;
+    lt.offsetBlockNumber = 0n;
+  } else {
+    lt.offsetBlockNumber = BufFileAppend(lts.pfile, file);
+  }
+  // Don't allocate more for read buffer than could possibly help
+  lt.max_size = (0x3fffffff < Number(filesize) ? 0x3fffffff : Number(filesize)) | 0;
+  tapeblocks = filesize / 8192n;
+  // Update # of allocated blocks and # blocks written to reflect the
+  // imported BufFile.  Allocated/written blocks include space used by holes
+  // left between concatenated BufFiles.  Also track the number of hole
+  // blocks so that we can later work backwards to calculate the number of
+  // physical blocks for instrumentation.
+  lts.nHoleBlocks = BigInt.asIntN(64, lts.nHoleBlocks + BigInt.asIntN(64, lt.offsetBlockNumber - lts.nBlocksAllocated));
+  lts.nBlocksAllocated = BigInt.asIntN(64, lt.offsetBlockNumber + tapeblocks);
+  lts.nBlocksWritten = lts.nBlocksAllocated;
+  return lt;
+}
+
+/**
+ * Close a logical tape set and release all resources.
+ *
+ * NOTE: This doesn't close any of the tapes!  You must close them
+ * first, or you can let them be destroyed along with the memory context.
+ */
+export function LogicalTapeSetClose(lts: LogicalTapeSet): void {
+  BufFileClose(lts.pfile);
+  pfree(typed(lts.freeBlocks, "i64"));
+  pfree(lts);
+}
+
+/**
+ * Create a logical tape in the given tapeset.
+ *
+ * The tape is initialized in write state.
+ */
+export function LogicalTapeCreate(lts: LogicalTapeSet): LogicalTape {
+  // The only thing that currently prevents creating new tapes in leader is
+  // the fact that BufFiles opened using BufFileOpenFileSet() are read-only
+  // by definition, but that could be changed if it seemed worthwhile.  For
+  // now, writing to the leader tape will raise a "Bad file descriptor"
+  // error, so tuplesort must avoid writing to the leader tape altogether.
+  if (lts.fileset !== null && lts.worker === -1) {
+    throw elog(21, $c, 690, 'LogicalTapeCreate')("cannot create new tapes in leader process");
+  }
+  return ltsCreateTape(lts);
+}
+
+export function ltsCreateTape(lts: LogicalTapeSet): LogicalTape {
+  let lt: LogicalTape = null;
+  // Create per-tape struct.  Note we allocate the I/O buffer lazily.
+  lt = new LogicalTape();
+  lt.tapeSet = lts;
+  lt.writing = true;
+  lt.frozen = false;
+  lt.dirty = false;
+  lt.firstBlockNumber = -1n;
+  lt.curBlockNumber = -1n;
+  lt.nextBlockNumber = -1n;
+  lt.offsetBlockNumber = 0n;
+  lt.buffer = null;
+  lt.buffer_size = 0;
+  // palloc() larger than MaxAllocSize would fail
+  lt.max_size = MaxAllocSize;
+  lt.pos = 0;
+  lt.nbytes = 0;
+  lt.prealloc = null;
+  lt.nprealloc = 0;
+  lt.prealloc_size = 0;
+  return lt;
+}
+
+/**
+ * Close a logical tape.
+ *
+ * Note: This doesn't return any blocks to the free list!  You must read
+ * the tape to the end first, to reuse the space.  In current use, though,
+ * we only close tapes after fully reading them.
+ */
+export function LogicalTapeClose(lt: LogicalTape): void {
+  if (lt.buffer) {
+    pfree(lt.buffer);
+  }
+  pfree(lt);
+}
+
+/**
+ * Mark a logical tape set as not needing management of free space anymore.
+ *
+ * This should be called if the caller does not intend to write any more data
+ * into the tape set, but is reading from un-frozen tapes.  Since no more
+ * writes are planned, remembering free blocks is no longer useful.  Setting
+ * this flag lets us avoid wasting time and space in ltsReleaseBlock(), which
+ * is not designed to handle large numbers of free blocks.
+ */
+export function LogicalTapeSetForgetFreeSpace(lts: LogicalTapeSet): void {
+  lts.forgetFreeSpace = true;
+}
+
+/**
+ * Write to a logical tape.
+ *
+ * There are no error returns; we ereport() on failure.
+ */
+export function LogicalTapeWrite(lt: LogicalTape, ptr: any, size: number): void {
+  if (lt.buffer !== null && lt.curBlockNumber !== -1n && size > 0 && lt.pos + size <= TapeBlockPayloadSize && putBlock(lt.buffer, lt.pos, ptr, size)) {
+    lt.dirty = true;
+    lt.pos += size;
+    if (lt.nbytes < lt.pos) {
+      lt.nbytes = lt.pos;
+    }
+    return;
+  }
+  const lts: LogicalTapeSet = lt.tapeSet;
+  let nthistime: number = 0;
+  if (!(ptr instanceof Ptr)) {
+    const bytes = newBytes(size);
+    copyAs(bytes, 'mem', ptr, wordCode(ptr, size), size);
+    ptr = bytes;
+  }
+  // Allocate data buffer and first block on first write
+  if (lt.buffer === null) {
+    lt.buffer = palloc(BLCKSZ);
+    lt.buffer_size = BLCKSZ;
+  }
+  if (lt.curBlockNumber === -1n) {
+    lt.curBlockNumber = ltsGetBlock(lts, lt);
+    lt.firstBlockNumber = lt.curBlockNumber;
+    TapeBlockTrailer.from(lt.buffer, 8176).prev = -1n;
+  }
+  while (size > 0) {
+    if (lt.pos >= TapeBlockPayloadSize) {
+      // Buffer full, dump it out
+      let nextBlockNumber: bigint = 0n;
+      if (!lt.dirty) {
+        // Hmm, went directly from reading to writing?
+        throw elog(21, $c, 797, 'LogicalTapeWrite')("invalid logtape state: should be dirty");
+      }
+      // First allocate the next block, so that we can store it in the
+      // 'next' pointer of this block.
+      nextBlockNumber = ltsGetBlock(lt.tapeSet, lt);
+      // set the next-pointer and dump the current block.
+      TapeBlockTrailer.from(lt.buffer, 8176).next = nextBlockNumber;
+      ltsWriteBlock(lt.tapeSet, lt.curBlockNumber, lt.buffer);
+      // initialize the prev-pointer of the next block
+      TapeBlockTrailer.from(lt.buffer, 8176).prev = lt.curBlockNumber;
+      lt.curBlockNumber = nextBlockNumber;
+      lt.pos = 0;
+      lt.nbytes = 0;
+    }
+    nthistime = TapeBlockPayloadSize - lt.pos;
+    if (nthistime > size) {
+      nthistime = size;
+    }
+    copyAs(lt.buffer.$add(lt.pos), "mem", ptr, "any", nthistime);
+    lt.dirty = true;
+    lt.pos = lt.pos + nthistime | 0;
+    if (lt.nbytes < lt.pos) {
+      lt.nbytes = lt.pos;
+    }
+    ptr = ptr.$add(nthistime);
+    size -= nthistime;
+  }
+}
+
+/**
+ * Rewind logical tape and switch from writing to reading.
+ *
+ * The tape must currently be in writing state, or "frozen" in read state.
+ *
+ * 'buffer_size' specifies how much memory to use for the read buffer.
+ * Regardless of the argument, the actual amount of memory used is between
+ * BLCKSZ and MaxAllocSize, and is a multiple of BLCKSZ.  The given value is
+ * rounded down and truncated to fit those constraints, if necessary.  If the
+ * tape is frozen, the 'buffer_size' argument is ignored, and a small BLCKSZ
+ * byte buffer is used.
+ */
+export function LogicalTapeRewindForRead(lt: LogicalTape, buffer_size: number): void {
+  const lts: LogicalTapeSet = lt.tapeSet;
+  // Round and cap buffer_size if needed.
+  if (lt.frozen) {
+    buffer_size = BLCKSZ;
+  } else {
+    // need at least one block
+    if (buffer_size < BLCKSZ) {
+      buffer_size = BLCKSZ;
+    }
+    // palloc() larger than max_size is unlikely to be helpful
+    if (buffer_size > lt.max_size) {
+      buffer_size = lt.max_size;
+    }
+    // round down to BLCKSZ boundary
+    buffer_size -= buffer_size % BLCKSZ;
+  }
+  if (lt.writing) {
+    // Completion of a write phase.  Flush last partial data block, and
+    // rewind for normal (destructive) read.
+    if (lt.dirty) {
+      // As long as we've filled the buffer at least once, its contents
+      // are entirely defined from valgrind's point of view, even though
+      // contents beyond the current end point may be stale.  But it's
+      // possible - at least in the case of a parallel sort - to sort
+      // such small amount of data that we do not fill the buffer even
+      // once.  Tell valgrind that its contents are defined, so it
+      // doesn't bleat.
+      TapeBlockTrailer.from(lt.buffer, 8176).next = BigInt(-lt.nbytes);
+      ltsWriteBlock(lt.tapeSet, lt.curBlockNumber, lt.buffer);
+    }
+    lt.writing = false;
+  } else {
+    // This is only OK if tape is frozen; we rewind for (another) read
+    // pass.
+  }
+  if (lt.buffer) {
+    pfree(lt.buffer);
+  }
+  // the buffer is lazily allocated, but set the size here
+  lt.buffer = null;
+  lt.buffer_size = buffer_size | 0;
+  // free the preallocation list, and return unused block numbers
+  if (lt.prealloc !== null) {
+    for (let i: number = lt.nprealloc; i > 0; i--) {
+      ltsReleaseBlock(lts, lt.prealloc[i - 1]);
+    }
+    pfree(typed(lt.prealloc, "i64"));
+    lt.prealloc = null;
+    lt.nprealloc = 0;
+    lt.prealloc_size = 0;
+  }
+}
+
+/**
+ * Read from a logical tape.
+ *
+ * Early EOF is indicated by return value less than #bytes requested.
+ */
+export function LogicalTapeRead(lt: LogicalTape, ptr: any, size: number): number {
+  if (lt.buffer !== null && size > 0 && lt.pos + size <= lt.nbytes && takeBlock(lt.buffer, lt.pos, ptr, size)) {
+    lt.pos += size;
+    return size;
+  }
+  if (!(ptr instanceof Ptr)) {
+    const bytes = newBytes(size), got = LogicalTapeRead(lt, bytes, size);
+    if (got > 0) {
+      copyAs(ptr, wordCode(ptr, size), bytes, 'mem', got);
+    }
+    return got;
+  }
+  let nread: number = 0;
+  let nthistime: number = 0;
+  if (lt.buffer === null) {
+    ltsInitReadBuffer(lt);
+  }
+  while (size > 0) {
+    if (lt.pos >= lt.nbytes) {
+      // Try to load more data into buffer.
+      if (!ltsReadFillBuffer(lt)) {
+        break;
+      }
+      // EOF
+    }
+    nthistime = lt.nbytes - lt.pos;
+    if (nthistime > size) {
+      nthistime = size;
+    }
+    copyAs(ptr, "any", lt.buffer.$add(lt.pos), "mem", nthistime);
+    lt.pos = lt.pos + nthistime | 0;
+    ptr = ptr.$add(nthistime);
+    size -= nthistime;
+    nread += nthistime;
+  }
+  return nread;
+}
+
+/**
+ * "Freeze" the contents of a tape so that it can be read multiple times
+ * and/or read backwards.  Once a tape is frozen, its contents will not
+ * be released until the LogicalTapeSet is destroyed.  This is expected
+ * to be used only for the final output pass of a merge.
+ *
+ * This *must* be called just at the end of a write pass, before the
+ * tape is rewound (after rewind is too late!).  It performs a rewind
+ * and switch to read mode "for free".  An immediately following rewind-
+ * for-read call is OK but not necessary.
+ *
+ * share output argument is set with details of storage used for tape after
+ * freezing, which may be passed to LogicalTapeSetCreate within leader
+ * process later.  This metadata is only of interest to worker callers
+ * freezing their final output for leader (single materialized tape).
+ * Serial sorts should set share to NULL.
+ */
+export function LogicalTapeFreeze(lt: LogicalTape, share: TapeShare): void {
+  const lts: LogicalTapeSet = lt.tapeSet;
+  // Completion of a write phase.  Flush last partial data block, and rewind
+  // for nondestructive read.
+  if (lt.dirty) {
+    // As long as we've filled the buffer at least once, its contents are
+    // entirely defined from valgrind's point of view, even though
+    // contents beyond the current end point may be stale.  But it's
+    // possible - at least in the case of a parallel sort - to sort such
+    // small amount of data that we do not fill the buffer even once. Tell
+    // valgrind that its contents are defined, so it doesn't bleat.
+    TapeBlockTrailer.from(lt.buffer, 8176).next = BigInt(-lt.nbytes);
+    ltsWriteBlock(lt.tapeSet, lt.curBlockNumber, lt.buffer);
+  }
+  lt.writing = false;
+  lt.frozen = true;
+  // The seek and backspace functions assume a single block read buffer.
+  // That's OK with current usage.  A larger buffer is helpful to make the
+  // read pattern of the backing file look more sequential to the OS, when
+  // we're reading from multiple tapes.  But at the end of a sort, when a
+  // tape is frozen, we only read from a single tape anyway.
+  if (lt.buffer === null || lt.buffer_size !== BLCKSZ) {
+    if (lt.buffer) {
+      pfree(lt.buffer);
+    }
+    lt.buffer = palloc(BLCKSZ);
+    lt.buffer_size = BLCKSZ;
+  }
+  // Read the first block, or reset if tape is empty
+  lt.curBlockNumber = lt.firstBlockNumber;
+  lt.pos = 0;
+  lt.nbytes = 0;
+  if (lt.firstBlockNumber === -1n) {
+    lt.nextBlockNumber = -1n;
+  }
+  ltsReadBlock(lt.tapeSet, lt.curBlockNumber, lt.buffer);
+  if (TapeBlockTrailer.from(lt.buffer, 8176).next < 0n) {
+    lt.nextBlockNumber = -1n;
+  } else {
+    lt.nextBlockNumber = TapeBlockTrailer.from(lt.buffer, 8176).next;
+  }
+  lt.nbytes = Number(BigInt.asIntN(32, TapeBlockTrailer.from(lt.buffer, 8176).next < 0n ? BigInt.asIntN(64, -TapeBlockTrailer.from(lt.buffer, 8176).next) : 8176n));
+  // Handle extra steps when caller is to share its tapeset
+  if (share) {
+    BufFileExportFileSet(lts.pfile);
+    share.firstblocknumber = lt.firstBlockNumber;
+  }
+}
+
+/**
+ * Backspace the tape a given number of bytes.  (We also support a more
+ * general seek interface, see below.)
+ *
+ * *Only* a frozen-for-read tape can be backed up; we don't support
+ * random access during write, and an unfrozen read tape may have
+ * already discarded the desired data!
+ *
+ * Returns the number of bytes backed up.  It can be less than the
+ * requested amount, if there isn't that much data before the current
+ * position.  The tape is positioned to the beginning of the tape in
+ * that case.
+ */
+export function LogicalTapeBackspace(lt: LogicalTape, size: number): number {
+  let seekpos: number = 0;
+  if (lt.buffer === null) {
+    ltsInitReadBuffer(lt);
+  }
+  // Easy case for seek within current block.
+  if (size <= lt.pos) {
+    lt.pos -= size | 0;
+    return size;
+  }
+  // Not-so-easy case, have to walk back the chain of blocks.  This
+  // implementation would be pretty inefficient for long seeks, but we
+  // really aren't doing that (a seek over one tuple is typical).
+  seekpos = lt.pos; // part within this block
+  while (size > seekpos) {
+    const prev: bigint = TapeBlockTrailer.from(lt.buffer, 8176).prev;
+    if (prev === -1n) {
+      // Tried to back up beyond the beginning of tape.
+      if (lt.curBlockNumber !== lt.firstBlockNumber) {
+        throw elog(21, $c, 1095, 'LogicalTapeBackspace')("unexpected end of tape");
+      }
+      lt.pos = 0;
+      return seekpos;
+    }
+    ltsReadBlock(lt.tapeSet, prev, lt.buffer);
+    if (TapeBlockTrailer.from(lt.buffer, 8176).next !== lt.curBlockNumber) {
+      throw elog(21, $c, 1103, 'LogicalTapeBackspace')("broken tape, next of block %ld is %ld, expected %ld", prev, TapeBlockTrailer.from(lt.buffer, 8176).next, lt.curBlockNumber);
+    }
+    lt.nbytes = TapeBlockPayloadSize;
+    lt.curBlockNumber = prev;
+    lt.nextBlockNumber = TapeBlockTrailer.from(lt.buffer, 8176).next;
+    seekpos += 8176;
+  }
+  // 'seekpos' can now be greater than 'size', because it points to the
+  // beginning the target block.  The difference is the position within the
+  // page.
+  lt.pos = seekpos - size | 0;
+  return size;
+}
+
+/**
+ * Seek to an arbitrary position in a logical tape.
+ *
+ * *Only* a frozen-for-read tape can be seeked.
+ *
+ * Must be called with a block/offset previously returned by
+ * LogicalTapeTell().
+ */
+export function LogicalTapeSeek(lt: LogicalTape, blocknum: bigint, offset: number): void {
+  if (lt.buffer === null) {
+    ltsInitReadBuffer(lt);
+  }
+  if (blocknum !== lt.curBlockNumber) {
+    ltsReadBlock(lt.tapeSet, blocknum, lt.buffer);
+    lt.curBlockNumber = blocknum;
+    lt.nbytes = TapeBlockPayloadSize;
+    lt.nextBlockNumber = TapeBlockTrailer.from(lt.buffer, 8176).next;
+  }
+  if (offset > lt.nbytes) {
+    throw elog(21, $c, 1151, 'LogicalTapeSeek')("invalid tape seek position");
+  }
+  lt.pos = offset;
+}
+
+/**
+ * Obtain current position in a form suitable for a later LogicalTapeSeek.
+ *
+ * NOTE: it'd be OK to do this during write phase with intention of using
+ * the position for a seek after freezing.  Not clear if anyone needs that.
+ */
+export function LogicalTapeTell(lt: LogicalTape, blocknum: Arr<bigint>, offset: Arr<number>): void {
+  if (lt.buffer === null) {
+    ltsInitReadBuffer(lt);
+  }
+  // With a larger buffer, 'pos' wouldn't be the same as offset within page
+  blocknum[0] = lt.curBlockNumber;
+  offset[0] = lt.pos;
+}
+
+/**
+ * Obtain total disk space currently used by a LogicalTapeSet, in blocks. Does
+ * not account for open write buffer, if any.
+ */
+export function LogicalTapeSetBlocks(lts: LogicalTapeSet): bigint {
+  return BigInt.asIntN(64, lts.nBlocksWritten - lts.nHoleBlocks);
+}

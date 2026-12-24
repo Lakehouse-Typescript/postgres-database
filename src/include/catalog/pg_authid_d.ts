@@ -1,0 +1,36 @@
+
+
+export const ROLE_PG_READ_ALL_STATS = 3375;
+export const ROLE_PG_WRITE_SERVER_FILES = 4570;
+export const BOOTSTRAP_SUPERUSERID = 10;
+export const ROLE_PG_DATABASE_OWNER = 6171;
+export const ROLE_PG_READ_ALL_DATA = 6181;
+export const ROLE_PG_WRITE_ALL_DATA = 6182;
+export const ROLE_PG_MONITOR = 3373;
+export const ROLE_PG_READ_ALL_SETTINGS = 3374;
+export const ROLE_PG_STAT_SCAN_TABLES = 3377;
+export const ROLE_PG_READ_SERVER_FILES = 4569;
+export const ROLE_PG_EXECUTE_SERVER_PROGRAM = 4571;
+export const ROLE_PG_SIGNAL_BACKEND = 4200;
+export const ROLE_PG_CHECKPOINT = 4544;
+export const ROLE_PG_MAINTAIN = 6337;
+export const ROLE_PG_USE_RESERVED_CONNECTIONS = 4550;
+export const ROLE_PG_CREATE_SUBSCRIPTION = 6304;
+export const ROLE_PG_SIGNAL_AUTOVACUUM_WORKER = 6392;
+export const AuthIdRelationId = 1260;
+export const AuthIdOidIndexId = 2677;
+export const AuthIdRolnameIndexId = 2676;
+export const Anum_pg_authid_oid = 1;
+export const Anum_pg_authid_rolname = 2;
+export const Anum_pg_authid_rolsuper = 3;
+export const Anum_pg_authid_rolinherit = 4;
+export const Anum_pg_authid_rolcreaterole = 5;
+export const Anum_pg_authid_rolcreatedb = 6;
+export const Anum_pg_authid_rolcanlogin = 7;
+export const Anum_pg_authid_rolreplication = 8;
+export const Anum_pg_authid_rolconnlimit = 10;
+export const Anum_pg_authid_rolpassword = 11;
+export const Anum_pg_authid_rolvaliduntil = 12;
+export const Anum_pg_authid_rolbypassrls = 9;
+export const Natts_pg_authid = 12;
+export const AuthIdRelation_Rowtype_Id = 2842;

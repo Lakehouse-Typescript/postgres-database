@@ -1,0 +1,64 @@
+// Embedded databases on Node.js: in memory, or in a data folder.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Backend } from '../client/client.ts';
+import { DATA, EngineBackend, Lines, embeddedHost, openInMemory, renew, type Assets, type Engine, type MemoryOptions } from '../embed/backend.ts';
+import { MemoryFiles, type Node } from '../embed/memfiles.ts';
+import { decompress, unpack } from '../embed/pack.ts';
+import type { FileStat } from '../runtime/host.ts';
+import { NodeFiles } from './files.ts';
+import { nodeHost } from './host.ts';
+import { libcVersion, systemLocale } from './locales.ts';
+import { zstd } from './packing.ts';
+import { Spare } from '../embed/parts.ts';
+import { findEngine, loadEngine, type EngineFile } from './load.ts';
+
+/** What a thread needs to know to open a database. */
+export interface Place { /** Folder with the built files of the package. */ dist: string; /** Path of the postgres program. */ program: string; /** Null for memory. */ dataDir: string | null; database?: string; settings?: Record<string, string | number | boolean>; load?: Uint8Array; procs?: Int32Array }
+
+let file: EngineFile | null = null, kept = false; const spare = new Spare();
+/** Engines are made from one file, whose compiled code is kept for the next run. */
+function engine(dist: string): Engine { file ??= loadEngine(findEngine(dist)); return spare.take() ?? file.make(); }
+/** Called when the engine has run a while: what is compiled by then is what an ordinary program uses. */
+function keepCode(): void { if (!kept) { kept = true; file!.save(); } }
+
+const random = (b: Uint8Array): void => { crypto.randomFillSync(b); };
+export const assets = (dist: string): Assets => ({ engine: async () => engine(dist), share: async () => fs.readFileSync(path.join(dist, 'share.bin')), template: async () => fs.readFileSync(path.join(dist, 'template.bin')) });
+
+/** The server insists on owning its folder and on not being root. In a container that runs as root, root's files count as the user's own. */
+class OwnFiles extends NodeFiles { override stat(p: string): FileStat | number { return own(super.stat(p)); } override fstat(fd: number): FileStat | number { return own(super.fstat(fd)); } override lstat(p: string): FileStat | number { return own(super.lstat(p)); } }
+const NOBODY = 65534, own = (s: FileStat | number): FileStat | number => { if (typeof s !== 'number' && s.uid === 0) s.uid = NOBODY; return s; };
+
+/** The lock file names the program that holds a folder. The program itself has to see to it that two of its threads do not open the same one. */
+const lockOf = (dir: string): string => path.join(dir, 'postmaster.pid');
+function checkLock(dir: string): void {
+  let l: string[]; try { l = fs.readFileSync(lockOf(dir), 'utf8').split('\n'); } catch { return; }
+  if (Math.abs(Number(l[0])) === process.pid && Number(l[2]) >= Math.floor(Date.now() / 1000 - process.uptime())) throw new Error(`the database in ${dir} is open already`);
+}
+/** Returns what gives the folder free when its database is gone. Normally the lock file goes with the database. */
+export function holdLock(dir: string): () => void {
+  const look = () => { try { const s = fs.statSync(lockOf(dir)); return `${s.ino} ${s.birthtimeMs}`; } catch { return ''; } }, mine = look();
+  return () => { if (mine && look() === mine) fs.rmSync(lockOf(dir), { force: true }); };
+}
+
+export async function openHere(p: Place, onLog?: (line: string) => void): Promise<Backend> {
+  if (p.dataDir === null) { const o: MemoryOptions = { ...p, onLog, random, pid: process.pid, system: { locale: systemLocale, libcVersion, intlVersion: process.versions.icu, zstd } }; const b = await openInMemory(assets(p.dist), o); b.closed = () => { spare.give(b.engine); keepCode(); }; return b; }
+  const dir = path.resolve(p.dataDir); if (await isNew(dir)) await fillFolder(assets(p.dist), dir, p.load); else if (p.load) throw new Error(`the folder ${dir} has a database already, so nothing can be loaded into it`);
+  checkLock(dir);
+  const root = process.getuid?.() === 0, lines = new Lines(onLog), host = embeddedHost(process.pid, p.procs, { ...nodeHost({ program: p.program }), fs: root ? new OwnFiles() : new NodeFiles(), uid: root ? NOBODY : process.getuid?.() ?? 1000, cwd: process.cwd(), print: (_fd, b) => lines.add(b), input: () => null, env: new Map() });
+  const b = new EngineBackend(engine(p.dist), host, dir, p, lines, null, 64 << 20), free = holdLock(dir); b.closed = () => { free(); spare.give(b.engine); keepCode(); }; return b;
+}
+
+async function isNew(dir: string): Promise<boolean> { try { const list = fs.readdirSync(dir); if (list.length && !list.includes('PG_VERSION')) throw new Error(`the folder ${dir} has other files in it and is no database`); return list.length === 0; } catch (e: any) { if (e.code === 'ENOENT') return true; throw e; } }
+
+/** Make a data folder from the ready-made one, or from a saved database. */
+export async function fillFolder(a: Assets, dir: string, load?: Uint8Array, o: { segmentMb?: number; replace?: Record<string, string>; fileMode?: number; dirMode?: number; walDir?: string } = {}): Promise<void> {
+  const mem = new MemoryFiles(); unpack(mem, await decompress(load ?? (await a.template()))); renew(mem, random, (o.segmentMb ?? 16) << 20); const block = new Uint8Array(1 << 20);
+  const write = (n: Node, to: string): void => {
+    if (n.names) { if (to !== dir && !fs.existsSync(to)) fs.mkdirSync(to, { recursive: true, mode: o.dirMode ?? 0o700 }); for (const [name, x] of n.names) write(x, path.join(to, name)); return; } if (n.target) { fs.symlinkSync(n.target, to); return; }
+    const fd = fs.openSync(to, 'wx', o.fileMode ?? 0o600); try { for (let at = 0; at < n.size; ) { let k = 0; for (; k < block.length && at + k < n.size; k += 8192) { const b = n.blocks[(at + k) / 8192]; if (b) block.set(b, k); else block.fill(0, k, k + 8192); } k = Math.min(k, n.size - at); fs.writeSync(fd, block, 0, k); at += k; } } finally { fs.closeSync(fd); }
+  };
+  fs.mkdirSync(dir, { recursive: true, mode: o.dirMode ?? 0o700 }); fs.chmodSync(dir, o.dirMode ?? 0o700); const top = mem.at(DATA)!, version = top.names!.get('PG_VERSION')!; top.names!.delete('PG_VERSION');
+  write(top, dir); for (const [name, text] of Object.entries(o.replace ?? {})) fs.writeFileSync(path.join(dir, name), text, { mode: o.fileMode ?? 0o600 }); write(version, path.join(dir, 'PG_VERSION'));
+}

@@ -1,0 +1,4 @@
+
+
+export const INTERVAL_FULL_RANGE = 32767;
+export const INTERVAL_FULL_PRECISION = 65535;

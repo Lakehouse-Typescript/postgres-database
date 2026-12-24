@@ -1,0 +1,8 @@
+
+
+export const NUMERIC_MAX_PRECISION = 1000;
+export const NUMERIC_MIN_SCALE = -1000;
+export const NUMERIC_MAX_SCALE = 1000;
+export const NUMERIC_MIN_SIG_DIGITS = 16;
+export const NUMERIC_MAX_RESULT_SCALE = 2000;
+export const NUMERIC_MAX_DISPLAY_SCALE = 1000;

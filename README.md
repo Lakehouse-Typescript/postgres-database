@@ -1,1 +1,215 @@
 # postgres-database
+
+PostgreSQL 19 in TypeScript, an independent port of the original source. One package gives you
+
+- **a full server** that `psql` and every PostgreSQL driver connect to, and
+- **an embedded database** for Node.js and the browser, with the same engine.
+
+SQL, PL/pgSQL, types, planner, indexes, transactions and replication behave the way
+you know them: the code is ported file by file. Data folders have the format of
+PostgreSQL 19: stop one, start the other on the same folder.
+
+```sh
+npm install postgres-database
+```
+
+## Embedded
+
+```js
+import { Postgres } from 'postgres-database';
+
+const db = await Postgres.open();                // in memory
+// const db = await Postgres.open('./data');     // in a data folder
+
+await db.exec(`
+  create table users (id int primary key generated always as identity, name text not null, tags jsonb);
+  create index on users using gin (tags);
+`);
+
+await db.query('insert into users (name, tags) values ($1, $2)', ['Ada', { admin: true }]);
+const { rows } = await db.query('select * from users where tags @> $1', [{ admin: true }]);
+// [{ id: 1, name: 'Ada', tags: { admin: true } }]
+
+await db.close();
+```
+
+### In the browser
+
+```js
+import { Postgres } from 'postgres-database/browser';
+
+const db = await Postgres.open('idb://my-app', { worker: true });
+```
+
+`idb://name` keeps the database in IndexedDB. Each write is stored as one
+transaction, so a closed tab leaves a complete database behind. `memory://` lasts
+as long as the page. With `worker: true` the database runs in a worker and the
+page stays responsive.
+
+### Queries
+
+```js
+await db.query('select $1::int + 1 as n', [41]);          // one statement, with values
+await db.exec('create table a (x int); select 1');        // a script
+await db.sql`select * from users where id = ${id}`;       // a template; values stay values
+await db.query('select 1, 2', [], { array: true });       // rows as arrays
+```
+
+A statement can be stopped with a signal when the database runs in a worker:
+
+```js
+await db.query('select * from big_report()', [], { signal: AbortSignal.timeout(5000) });
+```
+
+`set statement_timeout = '5s'` does the same everywhere.
+
+`sql`, `identifier`, `raw` and `join` build larger statements from parts:
+
+```js
+import { sql, identifier, join } from 'postgres-database';
+
+const where = sql`name in (${join(['Ada', 'Grace'])})`;
+await db.query(sql`select * from ${identifier('users')} where ${where}`);
+```
+
+| PostgreSQL | JavaScript |
+|---|---|
+| `int2`, `int4`, `oid`, `float4`, `float8` | number |
+| `int8` | number, and bigint where a number would lose digits |
+| `bool` | boolean |
+| `json`, `jsonb` | the parsed value |
+| `timestamptz` | Date |
+| `bytea` | Uint8Array |
+| arrays | arrays |
+| everything else, such as `numeric`, `date`, `uuid` | string, exactly as PostgreSQL writes it |
+
+Give `parsers` and `serializers` to `open()` to change this per type:
+
+```js
+import { Postgres, types } from 'postgres-database';
+
+const db = await Postgres.open('./data', { parsers: { [types.numeric]: Number } });
+```
+
+### Transactions
+
+```js
+await db.transaction(async (tx) => {
+  await tx.query('update accounts set balance = balance - 10 where id = 1');
+  await tx.query('update accounts set balance = balance + 10 where id = 2');
+});
+```
+
+Use `tx` for everything inside the function; `db` waits until the transaction is over.
+An error in the function rolls everything back. Inside, `tx.transaction()` makes a
+part that can fail on its own, and `tx.rollback()` ends the transaction early.
+
+### Notifications, copies and snapshots
+
+```js
+const stop = await db.listen('jobs', (payload) => console.log(payload));
+await db.query("select pg_notify('jobs', 'hello')");
+await stop();
+
+await db.copyFrom('copy users (name) from stdin', 'Ada\nGrace\n');
+const csv = await db.copyTo('copy users to stdout (format csv, header)');
+
+const saved = await db.save();                                  // one compressed file
+const copy = await Postgres.open('memory://', { load: saved }); // a database of its own
+```
+
+### Options of `Postgres.open(where, options)`
+
+| Option | Meaning |
+|---|---|
+| `worker` | run in a thread or a worker |
+| `database` | database to connect to, `postgres` by default |
+| `settings` | server settings, as in `postgresql.conf` |
+| `load` | start with a file that `save()` made |
+| `parsers`, `serializers` | conversion of values, by type number |
+| `onNotice`, `onLog` | notices for the client and lines of the server log |
+| `autovacuum` | clean up and analyze changed tables while idle, on by default |
+| `durability` | browser: `strict` waits for the disk, `relaxed` is faster |
+| `assets` | browser: address of the folder with the files of `dist` |
+
+Errors are `DatabaseError`s with `code` (the SQLSTATE), `detail`, `hint`,
+`constraint`, `table` and the other fields of PostgreSQL.
+
+## Server
+
+```sh
+npx postgres-database ./pgdata --port 5432
+psql "postgresql://postgres@localhost:5432/postgres"
+```
+
+The commands of the original are there too: `initdb`, `pg_ctl` and `postgres`.
+
+From a program:
+
+```js
+import { Server } from 'postgres-database';
+
+const server = await Server.start({ dataDir: './pgdata', port: 5432, init: { password: 'secret' } });
+console.log(server.url);
+await server.stop();
+```
+
+TLS works as in the original: put `ssl = on`, `ssl_cert_file` and `ssl_key_file` into
+`postgresql.conf`. Client certificates, SCRAM with channel binding, revocation lists and
+several host names with `pg_hosts.conf` are supported, from TLS 1.2 on.
+
+Each connection has a thread of its own, and all of them share one buffer pool, as
+in the original. Threads stay warm for the next sessions and are let go after a quiet
+minute. Under Linux, `pg_ctl` starts the server so that it gives freed memory back to the
+system; for a server that you start directly, set `MALLOC_TRIM_THRESHOLD_=16777216` and
+`MALLOC_ARENA_MAX=4` in its environment.
+
+Streaming and logical replication work between this server and PostgreSQL 19, in both
+directions.
+
+## What is inside
+
+All of the SQL language, PL/pgSQL, triggers and rules, partitioning, row security,
+JSON and SQL/JSON, full-text search, ranges, window functions, stored procedures,
+all index types (B-tree, hash, GIN, GiST, SP-GiST, BRIN), MVCC with all isolation
+levels, two-phase commit, large objects, advisory locks, `LISTEN`/`NOTIFY`,
+autovacuum, write-ahead log and crash recovery, archiving, full and incremental base
+backups, streaming and logical replication.
+
+Large values are compressed with LZ4 or pglz, the write-ahead log with LZ4, zstd or pglz,
+and base backups with gzip, LZ4 or zstd, as in the packages of PostgreSQL.
+
+New data folders use the builtin locale `C.UTF-8`, which sorts the same way on every
+machine. `initdb --locale` and `--locale-provider` choose another one. The locales of
+the operating system sort and change case exactly as they do in PostgreSQL on that
+machine, so `initdb --locale en_US.UTF-8` makes a folder that both can use in turn.
+
+The more than 800 collations of ICU 76.1 are part of the package. They give the same
+order on every machine and in the browser:
+
+```sql
+select name from users order by name collate "sv-x-icu";
+create collation phonebook (provider = icu, locale = 'de-u-co-phonebk');
+create collation any_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+create database shop template template0 locale_provider icu icu_locale 'fr' locale 'C';
+```
+
+## Building
+
+```sh
+npm install
+npm run build     # dist/: engine, commands, types and the ready-made data folder
+npm test
+```
+
+`src/backend`, `src/common`, `src/include`, `src/pl` and their neighbours are the
+ported sources, file by file as in PostgreSQL. `src/runtime` is what C and the
+operating system provide there: memory, files, processes, locks. `src/engine`,
+`src/node`, `src/embed` and `src/client` are the ways to run it. `tools/port`
+contains the tools the port was made with.
+
+## License
+
+Apache-2.0. `NOTICE` has the licence of PostgreSQL and of the parts it includes.
+
+Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association of Canada.

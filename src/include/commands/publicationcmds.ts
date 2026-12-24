@@ -1,0 +1,3 @@
+
+
+export const MAX_RELCACHE_INVAL_MSGS = 4096;

@@ -1,0 +1,68 @@
+{
+  "name": "postgres-database",
+  "version": "0.1.4",
+  "description": "PostgreSQL 19 in TypeScript: the full server for psql and every driver, and an embedded database for Node.js and the browser",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "database",
+    "sql",
+    "server",
+    "embedded",
+    "browser",
+    "indexeddb",
+    "typescript"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "postgres-database": "bin/postgres-database.mjs",
+    "postgres": "bin/postgres.mjs",
+    "initdb": "bin/initdb.mjs",
+    "pg_ctl": "bin/pg_ctl.mjs"
+  },
+  "main": "./dist/index.mjs",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/types/browser.d.ts",
+        "default": "./dist/browser.mjs"
+      },
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.mjs"
+    },
+    "./browser": {
+      "types": "./dist/types/browser.d.ts",
+      "default": "./dist/browser.mjs"
+    },
+    "./worker": {
+      "types": "./dist/types/worker.d.ts",
+      "default": "./dist/worker.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "share",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node tools/build.ts",
+    "check": "tsc -p .",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": ">=2",
+    "@types/node": ">=22",
+    "acorn": ">=8",
+    "esbuild": ">=0.20",
+    "typescript": ">=5.9"
+  }
+}

@@ -1,0 +1,29 @@
+
+
+export const Anum_pg_index_indclass = 18;
+export const INDOPTION_DESC = 1;
+export const IndexRelationId = 2610;
+export const Anum_pg_index_indexrelid = 1;
+export const Anum_pg_index_indrelid = 2;
+export const Anum_pg_index_indnatts = 3;
+export const Anum_pg_index_indnkeyatts = 4;
+export const Anum_pg_index_indisunique = 5;
+export const Anum_pg_index_indnullsnotdistinct = 6;
+export const Anum_pg_index_indisprimary = 7;
+export const Anum_pg_index_indisexclusion = 8;
+export const Anum_pg_index_indimmediate = 9;
+export const Anum_pg_index_indisclustered = 10;
+export const Anum_pg_index_indisvalid = 11;
+export const Anum_pg_index_indcheckxmin = 12;
+export const Anum_pg_index_indisready = 13;
+export const Anum_pg_index_indislive = 14;
+export const Anum_pg_index_indisreplident = 15;
+export const Anum_pg_index_indkey = 16;
+export const Anum_pg_index_indcollation = 17;
+export const Anum_pg_index_indoption = 19;
+export const Anum_pg_index_indexprs = 20;
+export const Anum_pg_index_indpred = 21;
+export const INDOPTION_NULLS_FIRST = 2;
+export const IndexIndrelidIndexId = 2678;
+export const IndexRelidIndexId = 2679;
+export const Natts_pg_index = 21;

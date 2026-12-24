@@ -1,0 +1,31 @@
+
+
+export const RM_MAX_ID = 255;
+export const RM_MIN_CUSTOM_ID = 128;
+export const RM_MAX_CUSTOM_ID = 255;
+export const RM_MAX_BUILTIN_ID = 21;
+export type RmgrIds = number;
+export const RM_XLOG_ID: number = 0;
+export const RM_XACT_ID: number = 1;
+export const RM_SMGR_ID: number = 2;
+export const RM_CLOG_ID: number = 3;
+export const RM_DBASE_ID: number = 4;
+export const RM_TBLSPC_ID: number = 5;
+export const RM_MULTIXACT_ID: number = 6;
+export const RM_RELMAP_ID: number = 7;
+export const RM_STANDBY_ID: number = 8;
+export const RM_HEAP2_ID: number = 9;
+export const RM_HEAP_ID: number = 10;
+export const RM_BTREE_ID: number = 11;
+export const RM_HASH_ID: number = 12;
+export const RM_GIN_ID: number = 13;
+export const RM_GIST_ID: number = 14;
+export const RM_SEQ_ID: number = 15;
+export const RM_SPGIST_ID: number = 16;
+export const RM_BRIN_ID: number = 17;
+export const RM_COMMIT_TS_ID: number = 18;
+export const RM_REPLORIGIN_ID: number = 19;
+export const RM_GENERIC_ID: number = 20;
+export const RM_LOGICALMSG_ID: number = 21;
+export const RM_NEXT_ID: number = 22;
+export type RmgrId = number;

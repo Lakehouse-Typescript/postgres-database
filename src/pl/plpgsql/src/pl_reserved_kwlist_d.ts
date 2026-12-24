@@ -1,0 +1,3 @@
+
+
+export const RESERVEDPLKEYWORDS_NUM_KEYWORDS = 22;

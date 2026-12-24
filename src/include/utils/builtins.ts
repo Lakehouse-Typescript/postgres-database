@@ -1,0 +1,6 @@
+
+
+export const FORMAT_TYPE_INVALID_AS_NULL = 8;
+export const FORMAT_TYPE_ALLOW_INVALID = 2;
+export const FORMAT_TYPE_FORCE_QUALIFY = 4;
+export const FORMAT_TYPE_TYPEMOD_GIVEN = 1;

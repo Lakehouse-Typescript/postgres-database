@@ -1,0 +1,3 @@
+
+
+export const DEFAULT_WAL_WRITER_FLUSH_AFTER = 128;

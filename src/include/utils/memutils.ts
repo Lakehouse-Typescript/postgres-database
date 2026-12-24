@@ -1,0 +1,10 @@
+
+
+export const ALLOCSET_DEFAULT_INITSIZE = 8192;
+export const ALLOCSET_DEFAULT_MINSIZE = 0;
+export const ALLOCSET_DEFAULT_MAXSIZE = 8388608;
+export const MaxAllocSize = 1073741823;
+export const ALLOCSET_SMALL_INITSIZE = 1024;
+export const SLAB_DEFAULT_BLOCK_SIZE = 8192;
+export const MaxAllocHugeSize = 9223372036854775807n;
+export const ALLOCSET_SMALL_MINSIZE = 0;

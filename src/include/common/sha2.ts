@@ -1,0 +1,11 @@
+
+
+export const PG_SHA256_DIGEST_STRING_LENGTH = 65;
+export const PG_SHA224_DIGEST_LENGTH = 28;
+export const PG_SHA256_DIGEST_LENGTH = 32;
+export const PG_SHA384_DIGEST_LENGTH = 48;
+export const PG_SHA512_DIGEST_LENGTH = 64;
+export const PG_SHA224_BLOCK_LENGTH = 64;
+export const PG_SHA256_BLOCK_LENGTH = 64;
+export const PG_SHA384_BLOCK_LENGTH = 128;
+export const PG_SHA512_BLOCK_LENGTH = 128;

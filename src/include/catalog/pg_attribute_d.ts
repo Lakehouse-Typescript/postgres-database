@@ -1,0 +1,36 @@
+
+
+export const ATTRIBUTE_GENERATED_VIRTUAL = 118;
+export const Anum_pg_attribute_attacl = 22;
+export const AttributeRelationId = 1249;
+export const Anum_pg_attribute_attrelid = 1;
+export const Anum_pg_attribute_attname = 2;
+export const Anum_pg_attribute_atttypid = 3;
+export const Anum_pg_attribute_attlen = 4;
+export const Anum_pg_attribute_attnum = 5;
+export const Anum_pg_attribute_atttypmod = 6;
+export const Anum_pg_attribute_attndims = 7;
+export const Anum_pg_attribute_attbyval = 8;
+export const Anum_pg_attribute_attalign = 9;
+export const Anum_pg_attribute_attstorage = 10;
+export const Anum_pg_attribute_attcompression = 11;
+export const Anum_pg_attribute_attnotnull = 12;
+export const Anum_pg_attribute_atthasdef = 13;
+export const Anum_pg_attribute_atthasmissing = 14;
+export const Anum_pg_attribute_attidentity = 15;
+export const Anum_pg_attribute_attgenerated = 16;
+export const Anum_pg_attribute_attisdropped = 17;
+export const Anum_pg_attribute_attislocal = 18;
+export const Anum_pg_attribute_attinhcount = 19;
+export const Anum_pg_attribute_attcollation = 20;
+export const Anum_pg_attribute_attstattarget = 21;
+export const Anum_pg_attribute_attoptions = 23;
+export const Anum_pg_attribute_attfdwoptions = 24;
+export const Anum_pg_attribute_attmissingval = 25;
+export const AttributeRelidNumIndexId = 2659;
+export const ATTRIBUTE_GENERATED_STORED = 115;
+export const ATTRIBUTE_IDENTITY_ALWAYS = 97;
+export const ATTRIBUTE_IDENTITY_BY_DEFAULT = 100;
+export const AttributeRelation_Rowtype_Id = 75;
+export const Natts_pg_attribute = 25;
+export const AttributeRelidNameIndexId = 2658;

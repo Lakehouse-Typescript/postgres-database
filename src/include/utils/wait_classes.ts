@@ -1,0 +1,12 @@
+
+
+export const PG_WAIT_LOCK = 50331648;
+export const PG_WAIT_LWLOCK = 16777216;
+export const PG_WAIT_EXTENSION = 117440512;
+export const PG_WAIT_INJECTIONPOINT = 184549376;
+export const PG_WAIT_BUFFER = 67108864;
+export const PG_WAIT_ACTIVITY = 83886080;
+export const PG_WAIT_CLIENT = 100663296;
+export const PG_WAIT_IPC = 134217728;
+export const PG_WAIT_TIMEOUT = 150994944;
+export const PG_WAIT_IO = 167772160;

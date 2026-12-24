@@ -1,0 +1,5 @@
+
+
+export const VISIBILITYMAP_VALID_BITS = 3;
+export const VISIBILITYMAP_ALL_VISIBLE = 1;
+export const VISIBILITYMAP_ALL_FROZEN = 2;

@@ -1,0 +1,33 @@
+
+
+export const AGGKIND_HYPOTHETICAL = 104;
+export const AggregateRelationId = 2600;
+export const Natts_pg_aggregate = 22;
+export const Anum_pg_aggregate_aggfnoid = 1;
+export const Anum_pg_aggregate_aggkind = 2;
+export const Anum_pg_aggregate_aggnumdirectargs = 3;
+export const Anum_pg_aggregate_aggtransfn = 4;
+export const Anum_pg_aggregate_aggfinalfn = 5;
+export const Anum_pg_aggregate_aggcombinefn = 6;
+export const Anum_pg_aggregate_aggserialfn = 7;
+export const Anum_pg_aggregate_aggdeserialfn = 8;
+export const Anum_pg_aggregate_aggmtransfn = 9;
+export const Anum_pg_aggregate_aggminvtransfn = 10;
+export const Anum_pg_aggregate_aggmfinalfn = 11;
+export const Anum_pg_aggregate_aggfinalextra = 12;
+export const Anum_pg_aggregate_aggmfinalextra = 13;
+export const Anum_pg_aggregate_aggfinalmodify = 14;
+export const Anum_pg_aggregate_aggmfinalmodify = 15;
+export const Anum_pg_aggregate_aggsortop = 16;
+export const Anum_pg_aggregate_aggtranstype = 17;
+export const Anum_pg_aggregate_aggtransspace = 18;
+export const Anum_pg_aggregate_aggmtranstype = 19;
+export const Anum_pg_aggregate_aggmtransspace = 20;
+export const Anum_pg_aggregate_agginitval = 21;
+export const Anum_pg_aggregate_aggminitval = 22;
+export const AGGKIND_NORMAL = 110;
+export const AGGKIND_ORDERED_SET = 111;
+export const AGGMODIFY_READ_ONLY = 114;
+export const AGGMODIFY_READ_WRITE = 119;
+export const AGGMODIFY_SHAREABLE = 115;
+export const AggregateFnoidIndexId = 2650;

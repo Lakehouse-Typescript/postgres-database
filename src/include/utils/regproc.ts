@@ -1,0 +1,6 @@
+
+
+export const FORMAT_PROC_INVALID_AS_NULL = 1;
+export const FORMAT_OPERATOR_INVALID_AS_NULL = 1;
+export const FORMAT_PROC_FORCE_QUALIFY = 2;
+export const FORMAT_OPERATOR_FORCE_QUALIFY = 2;

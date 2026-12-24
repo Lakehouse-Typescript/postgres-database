@@ -1,0 +1,36 @@
+
+
+export const TriggerRelationId = 2620;
+export const Anum_pg_trigger_tgconstraint = 11;
+export const TriggerConstraintIndexId = 2699;
+export const TRIGGER_TYPE_AFTER = 0;
+export const TRIGGER_TYPE_INSERT = 4;
+export const TRIGGER_TYPE_UPDATE = 16;
+export const TriggerOidIndexId = 2702;
+export const Anum_pg_trigger_oid = 1;
+export const Anum_pg_trigger_tgname = 4;
+export const TRIGGER_TYPE_DELETE = 8;
+export const Anum_pg_trigger_tgrelid = 2;
+export const TriggerRelidNameIndexId = 2701;
+export const Anum_pg_trigger_tgqual = 17;
+export const Anum_pg_trigger_tgargs = 16;
+export const TRIGGER_TYPE_TIMING_MASK = 66;
+export const TRIGGER_TYPE_EVENT_MASK = 60;
+export const TRIGGER_TYPE_BEFORE = 2;
+export const TRIGGER_TYPE_INSTEAD = 64;
+export const Anum_pg_trigger_tgparentid = 3;
+export const Anum_pg_trigger_tgfoid = 5;
+export const Anum_pg_trigger_tgtype = 6;
+export const Anum_pg_trigger_tgenabled = 7;
+export const Anum_pg_trigger_tgisinternal = 8;
+export const Anum_pg_trigger_tgconstrrelid = 9;
+export const Anum_pg_trigger_tgconstrindid = 10;
+export const Anum_pg_trigger_tgdeferrable = 12;
+export const Anum_pg_trigger_tginitdeferred = 13;
+export const Anum_pg_trigger_tgnargs = 14;
+export const Anum_pg_trigger_tgattr = 15;
+export const Anum_pg_trigger_tgoldtable = 18;
+export const Anum_pg_trigger_tgnewtable = 19;
+export const TRIGGER_TYPE_TRUNCATE = 32;
+export const TRIGGER_TYPE_ROW = 1;
+export const TRIGGER_TYPE_STATEMENT = 0;

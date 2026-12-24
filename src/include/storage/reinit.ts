@@ -1,0 +1,4 @@
+
+
+export const UNLOGGED_RELATION_CLEANUP = 1;
+export const UNLOGGED_RELATION_INIT = 2;

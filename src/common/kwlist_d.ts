@@ -1,0 +1,3 @@
+
+
+export const SCANKEYWORDS_NUM_KEYWORDS = 499;

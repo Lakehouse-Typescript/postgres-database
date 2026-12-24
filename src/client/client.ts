@@ -1,0 +1,235 @@
+// The database as a program uses it: queries, transactions, notifications and
+// copies. Behind it is anything that takes protocol messages and answers them.
+import { Reader, Writer } from './messages.ts';
+import { parserFor, serialize, type Parser, type Serializer } from './types.ts';
+
+/** Where the messages go. */
+export interface Backend {
+  /** What the server said when the session began. */
+  readonly greeting: Uint8Array;
+  /** Send whole messages and get everything the server answers. */
+  send(messages: Uint8Array): Uint8Array | Promise<Uint8Array>;
+  /** Stop the statements that are sent, until it is called with false. */
+  interrupt?(on: boolean): void;
+  /** The data folder as one compressed file. */
+  save(): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+
+/** How the session begins. */
+export interface SessionSettings { /** Database to connect to. Default: postgres. */ database?: string; /** Server settings, as in postgresql.conf. */ settings?: Record<string, string | number | boolean> }
+
+export type Row = Record<string, any>;
+export interface Field { name: string; /** Type number, see `types`. */ type: number; /** Table and column the values come from, or 0. */ table: number; column: number; modifier: number }
+export interface Result<T = Row> { rows: T[]; fields: Field[]; /** Rows returned or changed. */ rowCount: number; /** What ran, such as INSERT or CREATE TABLE. */ command: string }
+export interface QueryOptions { /** Rows as arrays instead of objects. */ array?: boolean; /** Readers for some types, by type number, on top of those of the database. */ parsers?: Record<number, Parser>; /** Stops the statement, when the database runs in a worker. */ signal?: AbortSignal }
+export interface Notice { severity: string; code: string; message: string; detail?: string; hint?: string; where?: string }
+export interface TransactionOptions { isolation?: 'read committed' | 'repeatable read' | 'serializable'; readOnly?: boolean; deferrable?: boolean }
+export interface ClientOptions {
+  /** Readers for types, by type number. They come before the usual ones. */
+  parsers?: Record<number, Parser>;
+  /** Writers for parameters, by type number. */
+  serializers?: Record<number, Serializer>;
+  /** Called with notices and warnings of the server. */
+  onNotice?: (notice: Notice) => void;
+  /** Clean up and analyze tables that changed a lot while the database is idle. Default: true. */
+  autovacuum?: boolean;
+}
+
+/** An error the database reports. `code` is the SQLSTATE, such as 23505 for a duplicate key. */
+export class DatabaseError extends Error {
+  readonly severity: string; readonly code: string; readonly detail?: string; readonly hint?: string; /** Where in the query, from 1. */ readonly position?: number; readonly where?: string;
+  readonly schema?: string; readonly table?: string; readonly column?: string; readonly dataType?: string; readonly constraint?: string; /** The query that failed. */ query?: string;
+  /** Everything the server said, by the letters of the protocol. */
+  readonly fields!: Record<string, string>;
+  constructor(f: Record<string, string>) {
+    super(f.M); Object.defineProperty(this, 'fields', { value: f }); this.name = 'DatabaseError'; this.severity = f.V ?? f.S; this.code = f.C; if (f.D) this.detail = f.D; if (f.H) this.hint = f.H; if (f.P) this.position = Number(f.P); if (f.W) this.where = f.W; if (f.s) this.schema = f.s; if (f.t) this.table = f.t; if (f.c) this.column = f.c; if (f.d) this.dataType = f.d; if (f.n) this.constraint = f.n;
+  }
+}
+
+/** The error a session ended with before it began, if it did. */
+export function startupError(greeting: Uint8Array): DatabaseError | null { const r = new Reader(greeting); while (r.next()) if (r.kind === 'E') return new DatabaseError(r.fields()); return null; }
+
+/** SQL text with its values, made by the `sql` tag. Parts can be put into each other. */
+export class Sql {
+  readonly strings: readonly string[]; readonly values: readonly any[];
+  constructor(strings: readonly string[], values: readonly any[]) { this.strings = strings; this.values = values; }
+  /** The text with $1, $2, … and the values for them. */
+  compile(): { text: string; params: any[] } {
+    const params: any[] = []; const add = (q: Sql): string => { let t = q.strings[0]; q.values.forEach((v, i) => { t += (v instanceof Sql ? add(v) : `$${params.push(v)}`) + q.strings[i + 1]; }); return t; }; return { text: add(this), params };
+  }
+}
+export const sql = (strings: TemplateStringsArray, ...values: any[]): Sql => new Sql(strings, values);
+/** A name, such as a table or a column, inside of an `sql` text. */
+export const identifier = (...names: string[]): Sql => new Sql([names.map(quoteIdentifier).join('.')], []);
+/** Text that goes into an `sql` text as it is. */
+export const raw = (text: string): Sql => new Sql([text], []);
+/** Several parts with something between them. */
+export const join = (parts: readonly any[], between = ', '): Sql => new Sql(parts.length ? ['', ...parts.slice(1).map(() => between), ''] : [''], parts);
+export const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, '""')}"`;
+export const quoteLiteral = (text: string): string => (text.includes('\\') ? ` E'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'` : `'${text.replace(/'/g, "''")}'`);
+
+interface Prepared { name: string; params: number[]; fields: Field[] }
+const KEEP_PREPARED = 100, KEEPS_PLANS = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'FETCH', 'MOVE', 'COPY', 'NOTIFY', 'LISTEN', 'UNLISTEN', 'CLOSE CURSOR', 'DECLARE CURSOR', 'START TRANSACTION', 'EXPLAIN', 'SHOW']);
+
+/** What a database and a transaction have in common. */
+export abstract class Queryable {
+  /** Run one statement. Values go in as $1, $2, … */
+  abstract query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>>;
+  /** Run any number of statements that have no parameters. */
+  abstract exec(script: string, options?: QueryOptions): Promise<Result[]>;
+  /** Run COPY … FROM STDIN with this data. Gives the number of rows. */
+  abstract copyFrom(command: string, data: string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>): Promise<number>;
+  /** Run COPY … TO STDOUT and get the data. */
+  abstract copyTo(command: string): Promise<Uint8Array>;
+  /** Run statements that take effect together. An error in the function takes everything back. */
+  abstract transaction<T>(work: (tx: Transaction) => Promise<T> | T, options?: TransactionOptions): Promise<T>;
+  /** Run a statement written as a template: db.sql`select * from t where id = ${id}`. */
+  sql<T = Row>(strings: TemplateStringsArray, ...values: any[]): Promise<Result<T>> { return this.query<T>(new Sql(strings, values)); }
+}
+
+export class Transaction extends Queryable {
+  /** True once it is over. */
+  closed = false; readonly #s: Session; readonly #depth: number;
+  constructor(s: Session, depth: number) { super(); this.#s = s; this.#depth = depth; }
+  #open(): Session { if (this.closed) throw new Error('the transaction is over'); return this.#s; }
+  async query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> { const s = this.#open(); return stoppable(s, options?.signal, () => s.query<T>(query, params, options)); }
+  async exec(script: string, options?: QueryOptions): Promise<Result[]> { const s = this.#open(); return stoppable(s, options?.signal, () => s.exec(script, options)); }
+  async copyFrom(command: string, data: string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>): Promise<number> { const s = this.#open(); return s.copyFrom(command, await gather(data)); }
+  async copyTo(command: string): Promise<Uint8Array> { return this.#open().copyTo(command); }
+  /** Undo everything so far and end the transaction. */
+  async rollback(): Promise<void> { const s = this.#open(); this.closed = true; await s.exec(this.#depth ? `rollback to savepoint tx_${this.#depth}; release savepoint tx_${this.#depth}` : 'rollback'); }
+  /** A part that can fail without the rest, as a savepoint. */
+  async transaction<T>(work: (tx: Transaction) => Promise<T> | T): Promise<T> { return runTransaction(this.#open(), work, this.#depth + 1); }
+}
+
+/** Do the work until the signal comes. */
+async function stoppable<T>(s: Session, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  if (!signal) return work(); signal.throwIfAborted(); const stop = () => s.interrupt(true); signal.addEventListener('abort', stop);
+  try { return await work(); } catch (e) { if (signal.aborted && e instanceof DatabaseError && e.code === '57014') throw signal.reason; throw e; } finally { signal.removeEventListener('abort', stop); if (signal.aborted) s.interrupt(false); }
+}
+
+async function runTransaction<T>(s: Session, work: (tx: Transaction) => Promise<T> | T, depth: number, options: TransactionOptions = {}): Promise<T> {
+  await s.exec(depth ? `savepoint tx_${depth}` : `begin${options.isolation ? ` isolation level ${options.isolation}` : ''}${options.readOnly ? ' read only' : ''}${options.deferrable ? ' deferrable' : ''}`); const tx = new Transaction(s, depth);
+  try { const r = await work(tx); if (!tx.closed) { tx.closed = true; const [done] = await s.exec(depth ? `release savepoint tx_${depth}` : 'commit'); if (done.command === 'ROLLBACK') throw new Error('a statement failed, so the transaction was rolled back'); } return r; } catch (e) { if (!tx.closed || s.status === 'E') { tx.closed = true; if (!s.ended) await s.exec(depth ? `rollback to savepoint tx_${depth}; release savepoint tx_${depth}` : 'rollback'); } throw e; }
+}
+
+const encoder = new TextEncoder();
+async function gather(data: string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>): Promise<Uint8Array[]> { if (typeof data === 'string') return [encoder.encode(data)]; if (data instanceof Uint8Array) return [data]; const all: Uint8Array[] = []; for await (const x of data) all.push(typeof x === 'string' ? encoder.encode(x) : x); return all; }
+
+/** One conversation with the server, for one caller at a time. */
+class Session {
+  /** I: idle, T: in a transaction, E: in a transaction that failed. */
+  status = 'I'; ended = false; changed = false; readonly parameters = new Map<string, string>(); readonly listeners = new Map<string, Set<(payload: string) => void>>();
+  readonly #backend: Backend; readonly #o: ClientOptions; readonly #w = new Writer(); readonly #prepared = new Map<string, Prepared>(); readonly #seen = new Set<string>(); #count = 0; #parsers = new Map<number, Parser | null>();
+  constructor(backend: Backend, o: ClientOptions) { this.#backend = backend; this.#o = o; const r = new Reader(backend.greeting); while (r.next()) this.#common(r, true); }
+
+  /** Messages that can come at any time. Returns the error, if it is one. */
+  #common(r: Reader, first = false): DatabaseError | null {
+    switch (r.kind) {
+      case 'Z': this.status = String.fromCharCode(r.byte()); break;
+      case 'S': this.parameters.set(r.string(), r.string()); break;
+      case 'N': { const f = r.fields(); if (!first) this.#o.onNotice?.({ severity: f.V ?? f.S, code: f.C, message: f.M, ...(f.D && { detail: f.D }), ...(f.H && { hint: f.H }), ...(f.W && { where: f.W }) }); break; }
+      case 'A': { r.int32(); const channel = r.string(), payload = r.string(); for (const f of this.listeners.get(channel) ?? []) queueMicrotask(() => f(payload)); break; }
+      case 'E': { const e = new DatabaseError(r.fields()); if (e.severity === 'FATAL' || e.severity === 'PANIC') this.ended = true; return e; }
+    }
+    return null;
+  }
+  async #send(): Promise<Reader> { if (this.ended) throw new Error('the database is closed'); return new Reader(await this.#backend.send(this.#w.take())); }
+  /** Bytes in, bytes out, while still noticing what the answer says about the session. */
+  async protocol(messages: Uint8Array): Promise<Uint8Array> { this.#w.take(); if (this.ended) throw new Error('the database is closed'); const out = await this.#backend.send(messages), r = new Reader(out); this.#prepared.clear(); this.changed = true; while (r.next()) if ('ZSAE'.includes(r.kind)) this.#common(r); return out; }
+
+  #fields(r: Reader): Field[] { const n = r.int16(), out: Field[] = []; for (let i = 0; i < n; i++) { const name = r.string(), table = r.uint32(), column = r.int16(), type = r.uint32(); r.int16(); const modifier = r.int32(); r.int16(); out.push({ name, type, table, column, modifier }); } return out; }
+  #readers(fields: Field[], o: QueryOptions | undefined): (Parser | null)[] {
+    return fields.map((f) => { const own = o?.parsers; if (own) return parserFor(f.type, { ...this.#o.parsers, ...own }); let p = this.#parsers.get(f.type); if (p === undefined) this.#parsers.set(f.type, (p = parserFor(f.type, this.#o.parsers ?? {}))); return p; });
+  }
+  /** Read the results of statements up to the end of the answer. */
+  #results(r: Reader, known: Field[] | null, o: QueryOptions | undefined, copied?: Uint8Array[]): Result[] {
+    const out: Result[] = []; let fields = known ?? [], read = this.#readers(fields, o), rows: any[] = [], error: DatabaseError | null = null;
+    while (r.next()) switch (r.kind) {
+      case 'T': fields = this.#fields(r); read = this.#readers(fields, o); break;
+      case 'D': {
+        const n = r.int16(); if (o?.array) { const row = new Array(n); for (let i = 0; i < n; i++) { const len = r.int32(), p = read[i]; row[i] = len < 0 ? null : p ? p(r.text(len)) : r.text(len); } rows.push(row); } else { const row: Row = {}; for (let i = 0; i < n; i++) { const len = r.int32(), p = read[i], v = len < 0 ? null : p ? p(r.text(len)) : r.text(len), name = fields[i].name; if (name === '__proto__') Object.defineProperty(row, name, { value: v, enumerable: true, writable: true, configurable: true }); else row[name] = v; } rows.push(row); } break;
+      }
+      case 'C': { const m = /^(.*?)(?: (\d+))?(?: (\d+))?$/.exec(r.string())!, command = m[1]; out.push({ rows, fields, rowCount: Number(m[3] ?? m[2] ?? 0), command }); rows = []; fields = []; if (command !== 'SELECT') this.changed = true; if (!KEEPS_PLANS.has(command)) this.#forget(); break; }
+      case 'I': out.push({ rows: [], fields: [], rowCount: 0, command: '' }); break;
+      case 'd': copied?.push(r.rest().slice()); break;
+      default: { const e = this.#common(r); if (e) error ??= e; }
+    }
+    if (error) throw error; return out;
+  }
+  /** Statements that change tables or settings can change what a prepared statement means. */
+  #forget(): void { for (const p of this.#prepared.values()) this.#w.closeStatement(p.name); this.#prepared.clear(); }
+
+  async query<T>(query: string | Sql, params: readonly any[] = [], o?: QueryOptions, again = false): Promise<Result<T>> {
+    if (query instanceof Sql) { const q = query.compile(); query = q.text; params = q.params; } const text = query;
+    try {
+      let p = this.#prepared.get(text); const w = this.#w;
+      if (!p) {
+        const often = this.#seen.has(text), name = often ? `s${++this.#count}` : ''; if (this.#seen.size > 1000) this.#seen.clear(); this.#seen.add(text);
+        if (!often && params.length === 0) { w.parse('', text).bind('', '', []).describe('P', '').execute('').sync(); return this.#one(this.#results(await this.#send(), null, o)) as Result<T>; }
+        w.parse(name, text).describe('S', name).flush(); p = { name, params: [], fields: [] }; const r = await this.#send(); let error: DatabaseError | null = null;
+        while (r.next()) if (r.kind === 't') { const n = r.int16(); for (let i = 0; i < n; i++) p.params.push(r.uint32()); } else if (r.kind === 'T') p.fields = this.#fields(r); else error ??= this.#common(r);
+        if (error) { w.sync(); this.#results(await this.#send(), null, o); throw error; }
+        if (often) { if (this.#prepared.size >= KEEP_PREPARED) { const [first, old] = this.#prepared.entries().next().value!; this.#prepared.delete(first); w.closeStatement(old.name); } this.#prepared.set(text, p); }
+      }
+      if (params.length !== p.params.length) { w.sync(); this.#results(await this.#send(), null, o); throw new TypeError(`the statement has ${p.params.length} parameters, but ${params.length} values were given`); }
+      let values: (string | Uint8Array | null)[]; try { values = params.map((v, i) => serialize(v, p.params[i], this.#o.serializers ?? {})); w.bind('', p.name, values); } catch (e) { w.take(); w.sync(); this.#results(await this.#send(), null, o); throw e; }
+      w.execute('').sync(); return this.#one(this.#results(await this.#send(), p.fields, o)) as Result<T>;
+    } catch (e) {
+      // a plan that no longer fits: make a new one, when that changes nothing for the caller
+      if (e instanceof DatabaseError && this.#prepared.delete(text) && !again && this.status === 'I' && (e.code === '26000' || (e.code === '0A000' && e.message.includes('cached plan')))) return this.query<T>(text, params, o, true);
+      if (e instanceof DatabaseError) { e.query = text; if (e.code === '42601' && e.message.includes('multiple commands')) (e as any).hint ??= 'Use exec() to run several statements.'; } throw e;
+    }
+  }
+  #one(r: Result[]): Result { return r.at(-1) ?? { rows: [], fields: [], rowCount: 0, command: '' }; }
+  async exec(script: string, o?: QueryOptions): Promise<Result[]> { try { this.#w.query(script); return this.#results(await this.#send(), null, o); } catch (e) { if (e instanceof DatabaseError) e.query = script; throw e; } }
+  async copyFrom(command: string, data: Uint8Array[]): Promise<number> {
+    this.#w.query(command); for (const b of data) for (let i = 0; i < b.length; i += 65536) this.#w.copyData(b.subarray(i, i + 65536)); this.#w.copyDone();
+    try { return this.#one(this.#results(await this.#send(), null, undefined)).rowCount; } catch (e) { if (e instanceof DatabaseError) e.query = command; throw e; }
+  }
+  async copyTo(command: string): Promise<Uint8Array> { const parts: Uint8Array[] = []; this.#w.query(command); try { this.#results(await this.#send(), null, undefined, parts); } catch (e) { if (e instanceof DatabaseError) e.query = command; throw e; } const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; }
+  interrupt(on: boolean): void { this.#backend.interrupt?.(on); }
+  close(): Promise<void> { this.ended = true; return this.#backend.close(); }
+  save(): Promise<Uint8Array> { return this.#backend.save(); }
+}
+
+const IDLE = 2000;
+const STALE = `select format('%I.%I', schemaname, s.relname) as name, n_dead_tup > 50 + 0.2 * greatest(reltuples, 0) or n_ins_since_vacuum > 1000 + 0.2 * greatest(reltuples, 0) as vacuum, n_mod_since_analyze > 50 + 0.1 * greatest(reltuples, 0) and s.schemaname <> 'pg_toast' as analyze from pg_catalog.pg_stat_all_tables s join pg_catalog.pg_class c on c.oid = s.relid where c.relpersistence <> 't'`;
+
+/** An open database. Calls run one after the other, in the order they are made. */
+export class Database extends Queryable {
+  readonly #s: Session; #last: Promise<unknown> = Promise.resolve(); #closing: Promise<void> | null = null; #timer: any = null; readonly #tidy: boolean;
+  constructor(backend: Backend, options: ClientOptions = {}) { super(); this.#s = new Session(backend, options); this.#tidy = options.autovacuum !== false; }
+
+  /** Wait for those who came first, then have the session alone. */
+  #alone<T>(work: (s: Session) => Promise<T>): Promise<T> {
+    if (this.#closing) return Promise.reject(new Error('the database is closed')); clearTimeout(this.#timer);
+    const run = this.#last.then(async () => { try { return await work(this.#s); } finally { if (this.#tidy && this.#s.changed) this.#later(); } }); this.#last = run.catch(() => {}); return run;
+  }
+  #later(): void { clearTimeout(this.#timer); this.#timer = setTimeout(() => { if (!this.#closing) this.#last = this.#last.then(() => this.#clean()); }, IDLE); (this.#timer as any).unref?.(); }
+  /** What autovacuum does on a server. */
+  async #clean(): Promise<void> { const s = this.#s; if (s.ended || s.status !== 'I' || this.#closing) return; try { const { rows } = await s.query<{ name: string; vacuum: boolean; analyze: boolean }>(STALE); for (const t of rows) if ((t.vacuum || t.analyze) && !this.#closing) await s.query(`${t.vacuum ? `vacuum${t.analyze ? ' (analyze)' : ''}` : 'analyze'} ${t.name}`); } catch { /* it is tried again after the next change */ } s.changed = false; }
+
+  /** True once close() was called or the server ended the session. */
+  get closed(): boolean { return this.#closing !== null || this.#s.ended; }
+  /** Settings the server reports, such as server_version and TimeZone. */
+  get parameters(): ReadonlyMap<string, string> { return this.#s.parameters; }
+  query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> { return this.#alone((s) => stoppable(s, options?.signal, () => s.query<T>(query, params, options))); }
+  exec(script: string, options?: QueryOptions): Promise<Result[]> { return this.#alone((s) => stoppable(s, options?.signal, () => s.exec(script, options))); }
+  async copyFrom(command: string, data: string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>): Promise<number> { const all = await gather(data); return this.#alone((s) => s.copyFrom(command, all)); }
+  copyTo(command: string): Promise<Uint8Array> { return this.#alone((s) => s.copyTo(command)); }
+  transaction<T>(work: (tx: Transaction) => Promise<T> | T, options?: TransactionOptions): Promise<T> { return this.#alone((s) => runTransaction(s, work, 0, options)); }
+  /** Call a function for every NOTIFY on a channel. Gives a function that stops it. */
+  async listen(channel: string, callback: (payload: string) => void): Promise<() => Promise<void>> {
+    const all = this.#s.listeners; await this.#alone(async (s) => { if (!all.get(channel)?.size) await s.exec(`listen ${quoteIdentifier(channel)}`); const set = all.get(channel) ?? new Set(); set.add(callback); all.set(channel, set); });
+    return () => this.#alone(async (s) => { const set = all.get(channel); if (set?.delete(callback) && set.size === 0) { all.delete(channel); await s.exec(`unlisten ${quoteIdentifier(channel)}`); } });
+  }
+  /** Send messages of the PostgreSQL protocol and get the answer, for drivers and proxies. The startup message is already done. */
+  protocol(messages: Uint8Array): Promise<Uint8Array> { return this.#alone((s) => s.protocol(messages)); }
+  /** The whole database as one compressed file, which `open({ load })` reads. */
+  save(): Promise<Uint8Array> { return this.#alone(async (s) => { if (s.status !== 'I') throw new Error('a transaction is open'); await s.exec('checkpoint (flush_unlogged)'); return s.save(); }); }
+  /** Finish what is running and shut the database down. */
+  close(): Promise<void> { if (!this.#closing) { clearTimeout(this.#timer); this.#closing = this.#last.then(() => (this.#s.ended ? undefined : this.#s.close())); } return this.#closing; }
+  [Symbol.asyncDispose](): Promise<void> { return this.close(); }
+}
