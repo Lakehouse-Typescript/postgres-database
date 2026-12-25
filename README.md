@@ -6,7 +6,7 @@ Run an embedded PostgreSQL database in Node.js or a browser, or start a server
 for `psql` and PostgreSQL drivers. Both modes use the TypeScript port of PostgreSQL 19,
 including its SQL engine, PL/pgSQL, transactions, and indexes.
 
-[Quick start](#quick-start) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
 
 ## Quick start
 
