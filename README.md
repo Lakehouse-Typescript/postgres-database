@@ -1,6 +1,6 @@
 # postgres-database
 
-Node.js 20+ · [Source setup](#quick-start) · [Ecosystem][lh-hub]
+Node.js 20+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 
 Run an embedded PostgreSQL database in Node.js or a browser, or start a server
 for `psql` and PostgreSQL drivers. Both modes use the TypeScript port of PostgreSQL 19,
@@ -10,16 +10,13 @@ including its SQL engine, PL/pgSQL, transactions, and indexes.
 
 ## Quick start
 
-These steps use Git, Node.js 24, and npm. Build from a fresh checkout.
+Install the package in your project.
 
 ```sh
-git clone https://github.com/Lakehouse-Typescript/postgres-database.git
-cd postgres-database
-npm ci
-npm run build
+npm install postgres-database
 ```
 
-Save `users.mjs` in the checkout and run `node users.mjs`. The example creates
+Save `users.mjs` in the same directory and run `node users.mjs`. The example creates
 an in-memory table, inserts a JSON value, and prints `Ada`.
 
 ## Embedded
@@ -46,9 +43,6 @@ try {
 ```
 
 Use `Postgres.open('./data')` to keep the database between runs.
-
-To use the library in another project, run `npm pack` in the checkout. In your
-app, run `npm install` followed by the path to the generated `.tgz` file.
 
 ### In the browser
 
@@ -165,10 +159,10 @@ Errors are `DatabaseError`s with `code` (the SQLSTATE), `detail`, `hint`,
 Follow the [local client and server example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/postgres-local.md)
 to start the database on a temporary port and connect with `postgres-protocol`.
 
-From the checkout, start the server as a regular user on a free local port.
+From your project directory, start the server as a regular user on a free local port.
 
 ```sh
-node bin/postgres-database.mjs ./pgdata --port 5432
+npx postgres-database ./pgdata --port 5432
 ```
 
 In a second terminal, connect with `psql`.
@@ -272,4 +266,5 @@ Apache-2.0. `NOTICE` has the licence of PostgreSQL and of the parts it includes.
 
 Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association of Canada.
 
+[lh-pkg]: https://www.npmjs.com/package/postgres-database
 [lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
