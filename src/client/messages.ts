@@ -1,11 +1,14 @@
 // The messages of the frontend/backend protocol, version 3, as far as a client
 // needs them.
-const text = new TextEncoder(), decoder = new TextDecoder();
+const text = new TextEncoder(), decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /** Collects messages to send. */
 export class Writer {
   #b = new Uint8Array(1024); #v = new DataView(this.#b.buffer); #at = 0; #start = 0;
   #room(n: number): void { if (this.#at + n <= this.#b.length) return; const b = new Uint8Array(Math.max(this.#b.length * 2, this.#at + n)); b.set(this.#b.subarray(0, this.#at)); this.#b = b; this.#v = new DataView(b.buffer); }
+  /** Save pending messages while building a request that can fail locally. */
+  get position(): number { return this.#at; }
+  rewind(position: number): void { this.#at = position; }
   begin(kind: string): this { this.#room(5); this.#b[this.#at] = kind.charCodeAt(0); this.#start = this.#at + 1; this.#at += 5; return this; }
   end(): this { this.#v.setInt32(this.#start, this.#at - this.#start); return this; }
   int16(n: number): this { this.#room(2); this.#v.setInt16(this.#at, n); this.#at += 2; return this; }
@@ -13,7 +16,14 @@ export class Writer {
   byte(n: number): this { this.#room(1); this.#b[this.#at++] = n; return this; }
   bytes(b: Uint8Array): this { this.#room(b.length); this.#b.set(b, this.#at); this.#at += b.length; return this; }
   /** A text that ends with a zero. */
-  string(s: string): this { if (s.includes('\0')) throw new TypeError('a text for the database cannot contain the character with code zero'); return this.#text(s).byte(0); }
+  string(s: string): this {
+    if (typeof s !== 'string' || s.includes('\0')) {
+      this.#at = Math.max(0, this.#start - 1); // Keep earlier messages, discard the incomplete one.
+      if (typeof s !== 'string') throw new TypeError('expected a string');
+      throw new TypeError('a text for the database cannot contain the character with code zero');
+    }
+    return this.#text(s).byte(0);
+  }
   /** A text after its length. */
   value(s: string): this { this.#room(4); const at = this.#at; this.#at += 4; this.#text(s); this.#v.setInt32(at, this.#at - at - 4); return this; }
   #text(s: string): this { this.#room(s.length * 3); this.#at += text.encodeInto(s, this.#b.subarray(this.#at)).written; return this; }

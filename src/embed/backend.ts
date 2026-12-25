@@ -29,7 +29,10 @@ export class EngineBackend implements Backend {
     const out = this.#session.send(messages); if (this.#session.ended === null) this.#session.tidy(this.#limit); const later = this.afterwards?.(); return later ? later.then(() => out) : out;
   }
   async save(): Promise<Uint8Array> { if (!this.#saved) throw new Error('save() works for databases in memory and in the browser; a data folder can be copied after close()'); return compress(this.#saved()); }
-  async close(): Promise<void> { if (this.#session.ended === null) this.#session.send(new Uint8Array([88, 0, 0, 0, 4])); await this.afterwards?.(); await this.closed?.(); }
+  async close(): Promise<void> {
+    if (this.#session.ended === null) this.#session.send(new Uint8Array([88, 0, 0, 0, 4]));
+    try { await this.afterwards?.(); } finally { await this.closed?.(); }
+  }
 }
 
 /** What the next start makes anew. It is left out of a saved database. */
@@ -59,11 +62,18 @@ export interface MemoryOptions extends SessionSettings { load?: Uint8Array; rand
 /** Open a database whose files are in memory, and in the store if there is one. */
 export async function openInMemory(a: Assets, o: MemoryOptions, store: FileStore | null = null): Promise<EngineBackend> {
   try {
-    const engine = a.engine(), share = a.share(), fs = new MemoryFiles(), old = await store?.base(); let pack: Uint8Array | undefined; if (old && o.load) throw new Error('this database exists already, so nothing can be loaded into it');
-    if (old) { unpack(fs, await decompress(old)); store!.started(fs); await store!.load(fs); } else { pack = o.load ?? (await a.template()); unpack(fs, await decompress(pack)); store?.started(fs); if (store) fs.track(); renew(fs, o.random, 1 << 20); }
-    const files = await decompress(await share); fs.quietly(() => unpack(fs, files)); if (store) { if (!fs.changes) fs.track(); await store.flush(fs, pack); }
+    const fs = new MemoryFiles(), old = await store?.base();
+    if (old && o.load) throw new Error('this database exists already, so nothing can be loaded into it');
+    // Observe every asset request immediately, including when several fail together.
+    const [engine, files, pack] = await Promise.all([a.engine(), a.share().then(decompress), old ?? o.load ?? a.template()]);
+    unpack(fs, await decompress(pack));
+    store?.started(fs);
+    if (old) await store!.load(fs);
+    else { if (store) fs.track(); renew(fs, o.random, 1 << 20); }
+    fs.quietly(() => unpack(fs, files));
+    if (store) { if (!fs.changes) fs.track(); await store.flush(fs, old ? undefined : pack); }
     const lines = new Lines(o.onLog), host = embeddedHost(o.pid, o.procs, { ...o.system, fs, program: `${HOME}/bin/postgres`, random: o.random, print: (_fd, b) => lines.add(b) });
-    const b = new EngineBackend(await engine, host, DATA, { ...o, settings: { ...(store ? STORED : IN_MEMORY), ...o.settings } }, lines, () => snapshot(fs)); if (!store) return b;
+    const b = new EngineBackend(engine, host, DATA, { ...o, settings: { ...(store ? STORED : IN_MEMORY), ...o.settings } }, lines, () => snapshot(fs)); if (!store) return b;
     b.afterwards = () => { const c = fs.changes!; return c.tree || c.blocks.size || c.gone.size ? store.flush(fs) : undefined; }; b.closed = () => store.close(); await b.afterwards(); return b;
   } catch (e) { store?.close(); throw e; }
 }

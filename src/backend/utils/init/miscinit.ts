@@ -938,7 +938,7 @@ export function CreateLockFile(filename: Ptr, amPostmaster: boolean, socketDir: 
     }
     // Success; exit the retry loop
     // Couldn't create the pid file. Probably it already exists.
-    if (errno !== EEXIST && errno !== EACCES || ntries > 100) {
+    if ((errno as number) !== EEXIST && (errno as number) !== EACCES || ntries > 100) {
       throw ereport(22, $c, 1232, 'CreateLockFile')(errcode_for_file_access(), errmsg("could not create lock file \"%s\": %m", filename));
     }
     // Read the file to get the old owner's PID.  Note race condition

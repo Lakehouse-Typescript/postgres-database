@@ -313,9 +313,7 @@ export function save_backend_variables(param: BackendParameters, child_slot: num
   } else {
     param.client_sock.$zero();
   }
-  if ((param.inh_sock$[0] = client_sock ? client_sock.sock : -1, 1) === 0) {
-    return false;
-  }
+  param.inh_sock$[0] = client_sock ? client_sock.sock : -1;
   strlcpy(param.DataDir, DataDir, MAXPGPATH);
   param.MyPMChildSlot = child_slot;
   param.UsedShmemSegID = UsedShmemSegID;

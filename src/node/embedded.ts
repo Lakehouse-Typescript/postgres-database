@@ -7,7 +7,7 @@ import { DATA, EngineBackend, Lines, embeddedHost, openInMemory, renew, type Ass
 import { MemoryFiles, type Node } from '../embed/memfiles.ts';
 import { decompress, unpack } from '../embed/pack.ts';
 import type { FileStat } from '../runtime/host.ts';
-import { NodeFiles } from './files.ts';
+import { NodeFiles, lockedHere } from './files.ts';
 import { nodeHost } from './host.ts';
 import { libcVersion, systemLocale } from './locales.ts';
 import { zstd } from './packing.ts';
@@ -32,10 +32,6 @@ const NOBODY = 65534, own = (s: FileStat | number): FileStat | number => { if (t
 
 /** The lock file names the program that holds a folder. The program itself has to see to it that two of its threads do not open the same one. */
 const lockOf = (dir: string): string => path.join(dir, 'postmaster.pid');
-function checkLock(dir: string): void {
-  let l: string[]; try { l = fs.readFileSync(lockOf(dir), 'utf8').split('\n'); } catch { return; }
-  if (Math.abs(Number(l[0])) === process.pid && Number(l[2]) >= Math.floor(Date.now() / 1000 - process.uptime())) throw new Error(`the database in ${dir} is open already`);
-}
 /** Returns what gives the folder free when its database is gone. Normally the lock file goes with the database. */
 export function holdLock(dir: string): () => void {
   const look = () => { try { const s = fs.statSync(lockOf(dir)); return `${s.ino} ${s.birthtimeMs}`; } catch { return ''; } }, mine = look();
@@ -45,7 +41,7 @@ export function holdLock(dir: string): () => void {
 export async function openHere(p: Place, onLog?: (line: string) => void): Promise<Backend> {
   if (p.dataDir === null) { const o: MemoryOptions = { ...p, onLog, random, pid: process.pid, system: { locale: systemLocale, libcVersion, intlVersion: process.versions.icu, zstd } }; const b = await openInMemory(assets(p.dist), o); b.closed = () => { spare.give(b.engine); keepCode(); }; return b; }
   const dir = path.resolve(p.dataDir); if (await isNew(dir)) await fillFolder(assets(p.dist), dir, p.load); else if (p.load) throw new Error(`the folder ${dir} has a database already, so nothing can be loaded into it`);
-  checkLock(dir);
+  if (lockedHere(lockOf(dir))) throw new Error(`the database in ${dir} is open already`);
   const root = process.getuid?.() === 0, lines = new Lines(onLog), host = embeddedHost(process.pid, p.procs, { ...nodeHost({ program: p.program }), fs: root ? new OwnFiles() : new NodeFiles(), uid: root ? NOBODY : process.getuid?.() ?? 1000, cwd: process.cwd(), print: (_fd, b) => lines.add(b), input: () => null, env: new Map() });
   const b = new EngineBackend(engine(p.dist), host, dir, p, lines, null, 64 << 20), free = holdLock(dir); b.closed = () => { free(); spare.give(b.engine); keepCode(); }; return b;
 }

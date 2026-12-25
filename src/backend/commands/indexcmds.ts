@@ -2300,7 +2300,7 @@ export function ReindexMultipleTables(stmt: ReindexStmt, params: ReindexParams):
     //
     // Partitioned tables/indexes are skipped but matching leaf partitions
     // are processed.
-    if (classtuple.relkind !== RELKIND_RELATION && classtuple.relkind !== RELKIND_MATVIEW) {
+    if ((classtuple.relkind as number) !== RELKIND_RELATION && (classtuple.relkind as number) !== RELKIND_MATVIEW) {
       continue;
     }
     // Skip temp tables of other backends; we can't reindex them at all

@@ -130,3 +130,114 @@ test('much data', async (t) => {
   for (let i = 0; i < 2; i++) await db.query('insert into t select i, md5(i::text), i % 1000 from generate_series($1::int, $1::int + 9999) i', [i * 10000]); await db.query('update t set b = b + 1 where id % 3 = 0'); await db.query('delete from t where id % 5 = 0'); await db.exec('vacuum analyze t');
   assert.deepEqual((await db.query('select count(*), sum(b)::text s from t')).rows, [{ count: 16000, s: String([...Array(20000).keys()].filter((i) => i % 5).reduce((n, i) => n + (i % 1000) + (i % 3 ? 0 : 1), 0)) }]); assert.ok((await db.query('select sum(size)::int8 s from pg_ls_waldir()')).rows[0].s < 64 << 20);
 });
+
+for (const worker of [false, true]) test(`overlapping transaction calls, worker=${worker}`, async (t) => {
+  const db = await open(t, 'memory://', { worker });
+  await db.exec('create table changes (v int)');
+  await db.transaction(async (tx) => {
+    const [a, b] = await Promise.all([
+      tx.query('select $1::int + 1 as n', [1]),
+      tx.query('select upper($1::text) as name', ['alice']),
+    ]);
+    assert.deepEqual(a.rows, [{ n: 2 }]);
+    assert.deepEqual(b.rows, [{ name: 'ALICE' }]);
+
+    await Promise.all([
+      tx.transaction(async (nested) => {
+        await nested.query('insert into changes values (1)');
+        await nested.rollback();
+        await assert.rejects(nested.query('select 1'), /transaction is over/);
+      }),
+      tx.transaction((nested) => nested.query('insert into changes values (2)')),
+      tx.query('insert into changes values (3)'),
+    ]);
+    const [copy, result] = await Promise.all([
+      tx.copyFrom('copy changes from stdin', '4\n'),
+      tx.query('select array_agg(v order by v) as values from changes'),
+    ]);
+    assert.equal(copy, 1);
+    assert.deepEqual(result.rows, [{ values: [2, 3, 4] }]);
+  });
+
+  // A rejected Promise.all can leave work queued when the callback exits.
+  await assert.rejects(db.transaction((tx) => Promise.all([
+    tx.query('select 1/0'),
+    tx.copyFrom('copy changes from stdin', '5\n'),
+  ])), { code: '22012' });
+  assert.deepEqual((await db.query('select count(*) from changes')).rows, [{ count: 3 }]);
+});
+
+test('COPY reserves its turn before reading input and close waits for it', async (t) => {
+  const db = await open(t);
+  await db.exec('create table t (v text)');
+  async function* source() { yield 'a\n'; await Promise.resolve(); yield 'b\n'; }
+  const copy = db.copyFrom('copy t from stdin', source());
+  const rows = db.query('select v from t order by v');
+  const closed = db.close();
+  assert.equal(await copy, 2);
+  assert.deepEqual((await rows).rows, [{ v: 'a' }, { v: 'b' }]);
+  await closed;
+  await assert.rejects(db.copyFrom('copy t from stdin', source()), /closed/);
+});
+
+test('statement errors leave the session usable and prepared statements bounded', async (t) => {
+  const db = await open(t);
+  for (const run of [() => db.query('select\0'), () => db.exec('select\0'), () => db.copyTo('copy\0'), () => db.copyFrom('copy\0', '')]) {
+    await assert.rejects(run(), TypeError);
+    assert.deepEqual((await db.query('select 42 as n')).rows, [{ n: 42 }]);
+  }
+  const bad = 'select 1 / $1::int';
+  for (let i = 0; i < 8; i++) await assert.rejects(db.query(bad, [0]), { code: '22012' });
+  assert.equal((await db.query('select count(*) from pg_prepared_statements where statement = $1', [bad])).rows[0].count, 1);
+  assert.equal((await db.query(bad, [1], { array: true })).rows[0][0], 1);
+});
+
+test('text, timestamps and array element types survive conversion', async (t) => {
+  const db = await open(t, 'memory://', { serializers: { [types.jsonb]: (v) => JSON.stringify({ wrapped: v }) } });
+  const boxes = [['(1,1),(0,0)', '(3,3),(2,2)'], [null, '(4,4),(0,0)']];
+  const { rows } = await db.query(`select $1::text as "\ufeffname", $2::box[] boxes, $3::jsonb[] docs,
+      '280000-01-01'::timestamptz distant, '[3:4]={abc,NULL}'::text[] names, array['127.0.0.1'::inet] addresses`,
+    ['\ufefftext', boxes, [42, null]], { parsers: { [types.text]: (s) => s.toUpperCase(), 869: (s) => 'ip=' + s } });
+  assert.deepEqual(rows, [{
+    '\ufeffname': '\ufeffTEXT', boxes, docs: [{ wrapped: 42 }, null], distant: '280000-01-01 00:00:00+00',
+    names: ['ABC', null], addresses: ['ip=127.0.0.1'],
+  }]);
+});
+
+test('COPY accepts reusable chunks and discards a partial request if input fails', async (t) => {
+  const db = await open(t);
+  await db.exec('create table t (v text)');
+  async function* chunks() {
+    const chunk = Buffer.from('a\n');
+    yield chunk;
+    chunk[0] = 98;
+    yield chunk;
+  }
+  function* broken() { yield 'partial\n'; throw new Error('input failed'); }
+  await assert.rejects(db.copyFrom('copy t from stdin', broken()), /input failed/);
+  assert.equal(await db.copyFrom('copy t from stdin', chunks()), 2);
+  assert.deepEqual((await db.query('select v from t order by v')).rows, [{ v: 'a' }, { v: 'b' }]);
+});
+
+test('the client processes settings after a parser or notice callback throws', async (t) => {
+  const problem = new Error('callback failed');
+  const fail = () => { throw problem; };
+  const db = await open(t, 'memory://', { onNotice: fail });
+  await assert.rejects(db.exec("select 1; set timezone = 'Europe/Berlin'", { parsers: { [types.int4]: fail } }), (e) => e === problem);
+  assert.equal(db.parameters.get('TimeZone'), 'Europe/Berlin');
+  await assert.rejects(db.exec("do $$ begin raise notice 'hello'; end $$; set timezone = 'UTC'"), (e) => e === problem);
+  assert.equal(db.parameters.get('TimeZone'), 'UTC');
+  assert.deepEqual((await db.query('select 42 as "__proto__"', [], { array: true })).rows, [[42]]);
+  assert.deepEqual((await db.query('select 42 as "__proto__"')).rows, [{ ['__proto__']: 42 }]);
+});
+
+test('raw protocol exchanges preserve caller buffers and release cached plans', async (t) => {
+  const db = await open(t, 'memory://', { worker: true });
+  const sync = Uint8Array.of(83, 0, 0, 0, 4), text = 'select $1::int as n';
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual((await db.query(text, [i])).rows, [{ n: i }]);
+    assert.deepEqual(await db.protocol(sync), Uint8Array.of(90, 0, 0, 0, 5, 73));
+    assert.equal(sync.byteLength, 5);
+  }
+  assert.equal((await db.query('select count(*) from pg_prepared_statements where statement = $1', [text])).rows[0].count, 0);
+});

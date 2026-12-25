@@ -62,3 +62,14 @@ test('the commands', { skip: root && 'needs a user other than root' }, async () 
   const start = await run('pg_ctl', '-D', dir, '-l', path.join(tmp, 'log'), '-o', `-p ${port} -k ""`, '-w', 'start'); assert.equal(start.code, 0, start.err); assert.deepEqual(await query(port, 'show data_checksums', 'ann'), [['off']]);
   assert.match((await run('pg_ctl', '-D', dir, 'status')).out, /server is running/); assert.equal((await run('pg_ctl', '-D', dir, '-w', 'stop')).code, 0); assert.equal((await run('pg_ctl', '-D', dir, 'status')).code, 3); assert.match((await run('postgres', '--version')).out, /^postgres \(PostgreSQL\) 19/);
 });
+
+test('a second server cannot claim a running server’s data folder', { skip: root && 'needs a user other than root' }, async () => {
+  const dataDir = path.join(tmp, 'exclusive');
+  const first = await Server.start({ dataDir, port: 0 });
+  try {
+    const before = fs.statSync(path.join(dataDir, 'postmaster.pid'));
+    await assert.rejects(Server.start({ dataDir, port: 0 }), /could not start/);
+    assert.equal(fs.statSync(path.join(dataDir, 'postmaster.pid')).ino, before.ino);
+    assert.deepEqual(await query(first.port, 'select 42'), [['42']]);
+  } finally { await first.stop(); }
+});

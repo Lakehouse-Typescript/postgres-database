@@ -95,7 +95,7 @@ await db.query(sql`select * from ${identifier('users')} where ${where}`);
 | `int8` | number, and bigint where a number would lose digits |
 | `bool` | boolean |
 | `json`, `jsonb` | the parsed value |
-| `timestamptz` | Date |
+| `timestamptz` | Date for supported years, PostgreSQL text for BC dates, infinity, and values outside the Date range |
 | `bytea` | Uint8Array |
 | arrays | arrays |
 | everything else, such as `numeric`, `date`, `uuid` | string, exactly as PostgreSQL writes it |
@@ -117,9 +117,12 @@ await db.transaction(async (tx) => {
 });
 ```
 
-Use `tx` for everything inside the function; `db` waits until the transaction is over.
-An error in the function rolls everything back. Inside, `tx.transaction()` makes a
-part that can fail on its own, and `tx.rollback()` ends the transaction early.
+Use `tx` inside the function. Calls on `tx` run in order, including calls made
+together with `Promise.all()`. Other calls on `db` wait until the transaction ends.
+An error in the function rolls everything back. Use `tx.rollback()` to end it early.
+
+Each `tx.transaction()` creates a savepoint. Use the nested callback’s transaction
+for all work inside it. The parent resumes when that savepoint finishes.
 
 ### Notifications, copies and snapshots
 
@@ -134,6 +137,11 @@ const csv = await db.copyTo('copy users to stdout (format csv, header)');
 const saved = await db.save();                                  // one compressed file
 const copy = await Postgres.open('memory://', { load: saved }); // a database of its own
 ```
+
+`copyFrom()` accepts text, bytes, or an iterable of text or byte chunks.
+The database reserves the copy’s place in the queue as soon as the call starts.
+It buffers the input before sending it to PostgreSQL, so the producer can reuse
+a byte buffer between chunks.
 
 ### Options of `Postgres.open(where, options)`
 

@@ -55,8 +55,12 @@ if (process.argv.includes('--template') || !fs.existsSync(path.join(dist, 'templ
 }
 // types: only those that the public files lead to
 const types = path.join(dist, 'types'); fs.rmSync(types, { recursive: true, force: true }); const all = fs.mkdtempSync(path.join(os.tmpdir(), 'types-'));
-spawnSync(process.execPath, [at('node_modules/typescript/bin/tsc'), '-p', root, '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', all], { stdio: 'ignore' });
-const wanted = ['index.d.ts', 'browser.d.ts', 'worker.d.ts']; for (const f of wanted) { const text = fs.readFileSync(path.join(all, f), 'utf8').replace(/((?:from|import)\s*\(?['"])(\.[^'"]*)\.ts(['"])/g, (_m, a, p, z) => { const to = path.posix.join(path.posix.dirname(f), `${p}.d.ts`); if (!wanted.includes(to)) wanted.push(to); return `${a}${p}.js${z}`; }); fs.mkdirSync(path.dirname(path.join(types, f)), { recursive: true }); fs.writeFileSync(path.join(types, f), text); }
-fs.rmSync(all, { recursive: true }); if (wanted.length > 20) throw new Error(`the public types reach into ${wanted.length} files`);
+try {
+  const declarations = spawnSync(process.execPath, [at('node_modules/typescript/bin/tsc'), '-p', root, '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', all], { stdio: 'inherit' });
+  if (declarations.error) throw declarations.error;
+  if (declarations.status !== 0) throw new Error('TypeScript declaration build failed');
+  const wanted = ['index.d.ts', 'browser.d.ts', 'worker.d.ts']; for (const f of wanted) { const text = fs.readFileSync(path.join(all, f), 'utf8').replace(/((?:from|import)\s*\(?['"])(\.[^'"]*)\.ts(['"])/g, (_m, a, p, z) => { const to = path.posix.join(path.posix.dirname(f), `${p}.d.ts`); if (!wanted.includes(to)) wanted.push(to); return `${a}${p}.js${z}`; }); fs.mkdirSync(path.dirname(path.join(types, f)), { recursive: true }); fs.writeFileSync(path.join(types, f), text); }
+  if (wanted.length > 20) throw new Error(`the public types reach into ${wanted.length} files`);
+} finally { fs.rmSync(all, { recursive: true, force: true }); }
 
 for (const f of fs.readdirSync(dist)) if (!fs.statSync(path.join(dist, f)).isDirectory()) console.log(`${(fs.statSync(path.join(dist, f)).size / 1024).toFixed(0).padStart(7)} kB  ${f}`);

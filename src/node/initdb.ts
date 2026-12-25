@@ -5,7 +5,7 @@ import path from 'node:path';
 import { parseOptions } from './options.ts';
 import { Worker } from 'node:worker_threads';
 import type { OneRun } from './thread.ts';
-import { findEngine } from './load.ts';
+import { findEngine, workerArgs } from './load.ts';
 import { assets, fillFolder } from './embedded.ts';
 import type { InitdbOptions } from './types.ts';
 import { quoteIdentifier, quoteLiteral } from '../client/client.ts';
@@ -37,7 +37,7 @@ export interface Program {
 const shareOf = (p: Program): string => { const near = path.resolve(path.dirname(p.program), '../share'); return fs.existsSync(path.join(near, 'postgresql')) ? path.join(near, 'postgresql') : near; };
 /** Run the program once in a thread of its own; resolves with its exit code. */
 export function runThread(p: Program, run: Omit<OneRun, 'program'>): Promise<number> {
-  return new Promise((ok, no) => { const w = new Worker(p.worker, { workerData: { engine: findEngine(path.dirname(p.worker)), once: { program: p.program, ...run } satisfies OneRun }, resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192 } }); w.once('error', no); w.once('exit', ok); });
+  return new Promise((ok, no) => { const w = new Worker(p.worker, { execArgv: workerArgs(), workerData: { engine: findEngine(path.dirname(p.worker)), once: { program: p.program, ...run } satisfies OneRun }, resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192 } }); w.once('error', no); w.once('exit', ok); });
 }
 
 function syncTree(dir: string): void {

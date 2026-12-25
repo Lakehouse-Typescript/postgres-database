@@ -310,6 +310,16 @@ const STORE = 'src/backend/utils/sort/tuplestore';
 const RECORDS = 'src/backend/utils/adt/expandedrecord';
 const JSONB = 'src/backend/utils/adt/jsonb_util';
 export const PATCHES: { mod: string; from: string; to: string; use?: (string | [string, string])[] }[] = [
+  // TS narrows mutable fields across calls that advance the scanner or change errno.
+  { mod: 'src/backend/regex/regcomp', from: 'switch (v.nexttype)', to: 'switch (v.nexttype as number)' },
+  { mod: 'src/backend/regex/regcomp', from: 'v.nexttype === 44', to: '(v.nexttype as number) === 44' },
+  { mod: 'src/backend/utils/init/miscinit', from: 'errno !== EEXIST && errno !== EACCES || ntries', to: '(errno as number) !== EEXIST && (errno as number) !== EACCES || ntries' },
+  // The later storage check is a macro covering more relation kinds than this scan visits.
+  { mod: 'src/backend/commands/indexcmds', from: 'classtuple.relkind !== RELKIND_RELATION && classtuple.relkind !== RELKIND_MATVIEW', to: '(classtuple.relkind as number) !== RELKIND_RELATION && (classtuple.relkind as number) !== RELKIND_MATVIEW' },
+  // On Unix the socket inheritance macro is an assignment that always succeeds.
+  { mod: 'src/backend/postmaster/launch_backend', from: `  if ((param.inh_sock$[0] = client_sock ? client_sock.sock : -1, 1) === 0) {
+    return false;
+  }`, to: '  param.inh_sock$[0] = client_sock ? client_sock.sock : -1;' },
   // A stop between the restart after a crash and the start of redo: PostgreSQL would wait for processes that nobody tells to go. They are all new by then, so this is an ordinary stop.
   { mod: 'src/backend/postmaster/postmaster', from: `        // There should be no clients, so proceed to stop children
         UpdatePMState(PM_STOP_BACKENDS);`, to: `        // There should be no clients, so proceed to stop children

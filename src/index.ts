@@ -10,6 +10,7 @@ import { RemoteBackend, type Port } from './embed/pipe.ts';
 import { holdLock, openHere, type Place } from './node/embedded.ts';
 import { initdb as makeFolder, type Program } from './node/initdb.ts';
 import type { InitdbOptions } from './node/types.ts';
+import { workerArgs } from './node/load.ts';
 import { NodeServer } from './node/server.ts';
 export * from './client/index.ts';
 export type { InitdbOptions } from './node/types.ts';
@@ -33,7 +34,7 @@ export class Postgres extends Database {
   static async open(where: string | URL = 'memory://', options: OpenOptions = {}): Promise<Postgres> {
     const { load, worker, database, settings, onLog } = options, place: Place = { dist, program: program.program, dataDir: where === 'memory://' ? null : where instanceof URL || where.startsWith('file:') ? fileURLToPath(where) : path.resolve(where), database, settings, load: load && (await bytesOf(load)) };
     if (typeof where === 'string' && /^[a-z]{2,}:\/\//.test(where) && !/^(memory|file):/.test(where)) throw new TypeError(`"${where}" is no place for a database on Node.js: use memory:// or a folder`); if (!worker) return new Postgres(await openHere(place, onLog), options);
-    const w = new Worker(path.join(dist, 'worker-node.mjs'), { resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192 } });
+    const w = new Worker(path.join(dist, 'worker-node.mjs'), { execArgv: workerArgs(), resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192 } });
     const port: Port = { post: (m, move) => w.postMessage(m, (move ?? []) as any[]), listen: (f, failed) => { w.on('message', (m) => { if (m.log !== undefined) onLog?.(m.log); else f(m); }); w.on('error', failed); w.on('exit', () => failed(new Error('the database is closed'))); }, end: () => { void w.terminate(); } }; const backend = await RemoteBackend.open(port, { ...place, log: onLog !== undefined }); if (place.dataDir !== null) w.on('exit', holdLock(place.dataDir)); return new Postgres(backend, options);
   }
 }
@@ -69,7 +70,17 @@ export class Server {
     const dataDir = path.resolve(o.dataDir), host = o.host ?? 'localhost', port = o.port === 0 ? await freePort(host.split(',')[0].trim()) : o.port ?? 5432; if (!fs.existsSync(path.join(dataDir, 'PG_VERSION'))) await makeFolder(program, { username: 'postgres', ...(o.init?.password !== undefined && { authLocal: 'scram-sha-256', authHost: 'scram-sha-256' }), ...o.init, dataDir });
     const args = ['-D', dataDir, '-p', String(port), '-h', host, '-k', o.socketDir ?? '']; for (const [k, v] of Object.entries(o.settings ?? {})) args.push('-c', `${k}=${typeof v === 'boolean' ? (v ? 'on' : 'off') : v}`);
     const log = o.log ?? 'ignore', fd = log === 'inherit' ? 2 : fs.openSync(log === 'ignore' ? os.devNull : log, 'a'); const server = new NodeServer({ ...program, args, output: fd }); let over: number | null = null; void server.ended.then((c) => { over = c; if (fd !== 2) fs.closeSync(fd); });
-    for (;;) { if (over !== null) throw new Error(`the server could not start, exit code ${over}${log === 'ignore' ? "; start it with log: 'inherit' to see why" : ''}`); try { if (/^(ready|standby)\s*$/.test(fs.readFileSync(path.join(dataDir, 'postmaster.pid'), 'utf8').split('\n')[7] ?? '')) break; } catch { /* not there yet */ } await new Promise((r) => setTimeout(r, 20)); }
+    for (;;) {
+      if (over !== null) throw new Error(`the server could not start, exit code ${over}${log === 'ignore' ? "; start it with log: 'inherit' to see why" : ''}`);
+      // A different server may already have a ready file in this folder.
+      if (server.listening) {
+        try {
+          const lines = fs.readFileSync(path.join(dataDir, 'postmaster.pid'), 'utf8').split('\n');
+          if (Number(lines[0]) === server.pid && /^(ready|standby)\s*$/.test(lines[7] ?? '')) break;
+        } catch { /* the file is being updated */ }
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
     return new Server(server, { dataDir, host, port, user: o.init?.username ?? 'postgres' });
   }
   /** Address for drivers. */

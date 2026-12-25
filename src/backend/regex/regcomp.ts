@@ -790,7 +790,7 @@ export function next(v: vars): number {
             if (lexescape(v) === 0) {
               return 0;
             }
-            switch (v.nexttype) {
+            switch (v.nexttype as number) {
               case PLAIN:
               case CCLASSS:
               case CCLASSC:
@@ -4801,7 +4801,7 @@ export function parseqatom(v: vars, stopper: number, type: number, lp: state, rp
       break;
   }
   // ...and an atom may be followed by a quantifier
-  switch (v.nexttype) {
+  switch (v.nexttype as number) {
     case 42 /* \x2a */:
       m = 0;
       n = DUPINF;
@@ -4823,7 +4823,7 @@ export function parseqatom(v: vars, stopper: number, type: number, lp: state, rp
     case 123 /* '{' */:
       next(v);
       m = scannum(v);
-      if (v.nexttype === 44 /* ',' */ && next(v) !== 0) {
+      if ((v.nexttype as number) === 44 /* ',' */ && next(v) !== 0) {
         if (v.nexttype === 100 /* 'd' */) {
           n = scannum(v);
         } else {
@@ -5455,7 +5455,7 @@ export function brackpart(v: vars, lp: state, rp: state, have_cclassc: Arr<boole
   let startp: Arr<chr> = null;
   let endp: Arr<chr> = null;
   // parse something, get rid of special cases, take shortcuts
-  switch (v.nexttype) {
+  switch (v.nexttype as number) {
     case RANGE: // a-b-c or other botch
       v.nexttype = 101 /* 'e' */, v.err = v.err ? v.err : 11;
       return;
@@ -5556,7 +5556,7 @@ export function brackpart(v: vars, lp: state, rp: state, have_cclassc: Arr<boole
   }
   if (v.nexttype === 82 /* 'R' */) {
     next(v);
-    switch (v.nexttype) {
+    switch (v.nexttype as number) {
       case PLAIN:
       case RANGE:
         endc = v.nextvalue;

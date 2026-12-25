@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { Database } from 'postgres-database';
+import { Postgres as Browser } from 'postgres-database/browser';
+
+test('a file worker starts from an inline ES module', async () => {
+  const entry = new URL('../dist/index.mjs', import.meta.url);
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { Postgres } from ${JSON.stringify(entry.href)};
+    const db = await Postgres.open('memory://', { worker: true });
+    try { console.log((await db.query('select 42 as n')).rows[0].n); }
+    finally { await db.close(); }
+  `]);
+  assert.equal(stdout.trim(), '42');
+});
+
+test('a missing browser asset directory produces one rejected open', async (t) => {
+  const assets = new URL('../dist/missing/', import.meta.url);
+  const requests = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  await assert.rejects(Browser.open('memory://', { assets }), /could not load|Cannot find module/);
+  assert.equal(requests.mock.callCount(), 2);
+  // Let the other asset requests settle. The test runner catches unhandled rejections.
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test('close releases the backend exactly once after a fatal error', async () => {
+  const fields = Buffer.from('SFATAL\0C57P01\0Mshutdown\0\0');
+  const error = Buffer.concat([Buffer.from([69, 0, 0, 0, 0]), fields]);
+  error.writeInt32BE(fields.length + 4, 1);
+  let closed = 0;
+  const db = new Database({
+    greeting: new Uint8Array(),
+    send: () => error,
+    close: async () => { closed++; },
+  });
+  await assert.rejects(db.query('select 1'), { code: '57P01' });
+  assert.equal(db.closed, true);
+  await Promise.all([db.close(), db.close()]);
+  assert.equal(closed, 1);
+});

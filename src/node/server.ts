@@ -14,7 +14,7 @@ import { PROC_COLS, WAKE, STATE, RUNNING, FIRST_PID, LAST_PID, newProcessIn, new
 import type { Birth } from '../runtime/launch.ts';
 import type { Role } from '../engine/run.ts';
 import type { TlsReport, TlsRequest } from '../runtime/host.ts';
-import { findEngine, type EngineSource } from './load.ts';
+import { findEngine, workerArgs, type EngineSource } from './load.ts';
 import { handshake } from './tls.ts';
 
 /** What a worker is started with, and what tells a waiting one who it is. */
@@ -134,6 +134,7 @@ export class NodeServer {
     const { pid, slot } = newProcessIn(this.procs, 0, process.pid); this.first = pid; this.run(pid, { slot, args: options.args, segment: null, birth: null, channel: null }); this.refill(); this.tidying = setInterval(() => this.tidy(), LONG / 4).unref();
   }
   get pid(): number { return this.first; }
+  get listening(): boolean { return this.listeners.size > 0; }
   /** Send a signal to the first process of the server. */
   signal(sig: number): void { if (sig === os.constants.signals.SIGUSR1) this.orders(); this.signalTo(this.first, sig); }
   /** Signals for single processes, which pg_ctl leaves in the data folder because the operating system can't reach a thread. */
@@ -146,7 +147,7 @@ export class NodeServer {
   private signalTo(pid: number, sig: number): void { const s = slotIn(this.procs, pid); if (s) signalIn(this.procs, s, sig); }
 
   private newThread(): Thread {
-    const worker = new Worker(this.options.worker, { workerData: this.start, resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192, maxYoungGenerationSizeMb: 12 }, env: this.options.env as NodeJS.ProcessEnv ?? process.env });
+    const worker = new Worker(this.options.worker, { execArgv: workerArgs(), workerData: this.start, resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192, maxYoungGenerationSizeMb: 12 }, env: this.options.env as NodeJS.ProcessEnv ?? process.env });
     const t: Thread = { worker, pid: 0, slot: 0, crash: null, full: false, since: Date.now() }; worker.unref();
     // these listeners stay: taking the last one off would stop the channel
     worker.on('message', (m) => { if (m.ready) this.ready(t, m); else if (m.done) this.over(t); else this.message(t.pid, m); });
@@ -180,7 +181,7 @@ export class NodeServer {
     const { pid, slot } = t; t.pid = 0; this.running.delete(pid); for (const l of [...this.links.values()]) if (l.owner === pid) l.close();
     for (const [id, l] of this.listeners) if (l.owner === pid) { l.server.close(); this.listeners.delete(id); }
     if (slotIn(this.procs, pid) === slot && this.procs[slot * PROC_COLS + STATE] === RUNNING) processEnded(this.procs, slot, t.crash ? 6 : 9);
-    if (pid === this.first) { this.stopping = true; for (const x of this.spares) void x.worker.terminate(); this.spares.clear(); clearInterval(this.tidying); }
+    if (pid === this.first) { if (t.crash) this.code = 1; this.stopping = true; for (const x of this.spares) void x.worker.terminate(); this.spares.clear(); clearInterval(this.tidying); }
     t.worker.unref(); if (this.stopping) void t.worker.terminate(); else this.resting.add(t);
     if (this.stopping && this.running.size === 0) { for (const l of this.links.values()) l.sock.destroy(); this.done(this.code); }
   }

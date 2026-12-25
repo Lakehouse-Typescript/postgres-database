@@ -8,6 +8,13 @@ import vm from 'node:vm';
 import { fresh, type Engine } from '../embed/parts.ts';
 
 export type { Engine };
+
+/** Node accepts --input-type for stdin and eval, but every worker starts from a file. */
+export function workerArgs(): string[] | undefined {
+  const args = process.execArgv;
+  if (!args.some((a) => a === '--input-type' || a.startsWith('--input-type='))) return undefined;
+  return args.filter((a, i) => a !== '--input-type' && !a.startsWith('--input-type=') && args[i - 1] !== '--input-type');
+}
 export interface EngineFile {
   /** A fresh engine. */ make(): Engine;
   /** Keep the code that is compiled by now, when it is clearly more than what there was. Says whether it did. */ save(): boolean;
