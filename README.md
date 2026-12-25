@@ -243,6 +243,29 @@ operating system provide there: memory, files, processes, locks. `src/engine`,
 `src/node`, `src/embed` and `src/client` are the ways to run it. `tools/port`
 contains the tools the port was made with.
 
+## Verify the row shape at runtime
+
+Use `unknown` for a query that crosses a trust boundary. Validate each
+result before using it as a domain object.
+
+```ts
+import type { Queryable } from 'postgres-database';
+
+async function names(db: Queryable, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { rows } = await db.query<unknown>('SELECT name FROM users', [], { signal });
+  return rows.map(row => {
+    if (typeof row === 'object' && row !== null && 'name' in row &&
+        typeof row.name === 'string') return row.name;
+    throw new TypeError('Expected a text name');
+  });
+}
+```
+
+Worker execution can interrupt a running statement on abort. In-process
+execution runs synchronously on the calling thread, so check the signal
+before starting and use bounded queries to keep that thread responsive.
+
 ## License
 
 Apache-2.0. `NOTICE` has the licence of PostgreSQL and of the parts it includes.
