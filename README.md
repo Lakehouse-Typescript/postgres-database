@@ -1,37 +1,54 @@
 # postgres-database
 
-PostgreSQL 19 in TypeScript, an independent port of the original source. One package gives you
+Node.js 20+ · [Source setup](#quick-start) · [Ecosystem][lh-hub]
 
-- **a full server** that `psql` and every PostgreSQL driver connect to, and
-- **an embedded database** for Node.js and the browser, with the same engine.
+Run an embedded PostgreSQL database in Node.js or a browser, or start a server
+for `psql` and PostgreSQL drivers. Both modes use the TypeScript port of PostgreSQL 19,
+including its SQL engine, PL/pgSQL, transactions, and indexes.
 
-SQL, PL/pgSQL, types, planner, indexes, transactions and replication behave the way
-you know them: the code is ported file by file. Data folders have the format of
-PostgreSQL 19: stop one, start the other on the same folder.
+[Quick start](#quick-start) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
+
+## Quick start
+
+These steps use Git, Node.js 24, and npm. Build from a fresh checkout.
 
 ```sh
-npm install postgres-database
+git clone https://github.com/Lakehouse-Typescript/postgres-database.git
+cd postgres-database
+npm ci
+npm run build
 ```
+
+Save `users.mjs` in the checkout and run `node users.mjs`. The example creates
+an in-memory table, inserts a JSON value, and prints `Ada`.
 
 ## Embedded
 
 ```js
 import { Postgres } from 'postgres-database';
 
-const db = await Postgres.open();                // in memory
-// const db = await Postgres.open('./data');     // in a data folder
-
-await db.exec(`
-  create table users (id int primary key generated always as identity, name text not null, tags jsonb);
-  create index on users using gin (tags);
-`);
-
-await db.query('insert into users (name, tags) values ($1, $2)', ['Ada', { admin: true }]);
-const { rows } = await db.query('select * from users where tags @> $1', [{ admin: true }]);
-// [{ id: 1, name: 'Ada', tags: { admin: true } }]
-
-await db.close();
+const db = await Postgres.open();
+try {
+  await db.exec(`
+    CREATE TABLE users (
+      id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      name text NOT NULL,
+      tags jsonb
+    );
+    CREATE INDEX ON users USING gin (tags);
+  `);
+  await db.query('INSERT INTO users (name, tags) VALUES ($1, $2)', ['Ada', { admin: true }]);
+  const { rows } = await db.query('SELECT name FROM users WHERE tags @> $1', [{ admin: true }]);
+  console.log(rows[0].name);
+} finally {
+  await db.close();
+}
 ```
+
+Use `Postgres.open('./data')` to keep the database between runs.
+
+To use the library in another project, run `npm pack` in the checkout. In your
+app, run `npm install` followed by the path to the generated `.tgz` file.
 
 ### In the browser
 
@@ -137,8 +154,18 @@ Errors are `DatabaseError`s with `code` (the SQLSTATE), `detail`, `hint`,
 
 ## Server
 
+Follow the [local client and server example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/postgres-local.md)
+to start the database on a temporary port and connect with `postgres-protocol`.
+
+From the checkout, start the server as a regular user on a free local port.
+
 ```sh
-npx postgres-database ./pgdata --port 5432
+node bin/postgres-database.mjs ./pgdata --port 5432
+```
+
+In a second terminal, connect with `psql`.
+
+```sh
 psql "postgresql://postgres@localhost:5432/postgres"
 ```
 
@@ -197,7 +224,7 @@ create database shop template template0 locale_provider icu icu_locale 'fr' loca
 ## Building
 
 ```sh
-npm install
+npm ci
 npm run build     # dist/: engine, commands, types and the ready-made data folder
 npm test
 ```
@@ -213,3 +240,5 @@ contains the tools the port was made with.
 Apache-2.0. `NOTICE` has the licence of PostgreSQL and of the parts it includes.
 
 Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association of Canada.
+
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

@@ -54,6 +54,7 @@
     "README.md"
   ],
   "scripts": {
+    "prepack": "npm run build",
     "build": "node tools/build.ts",
     "check": "tsc -p .",
     "test": "node --test test/*.test.mjs"
