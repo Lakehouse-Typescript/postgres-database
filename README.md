@@ -262,7 +262,7 @@ async function names(db: Queryable, signal: AbortSignal) {
 }
 ```
 
-Worker execution can interrupt a running statement on abort. In-process
+Check `db.cancellation` on the opened database. `"in-flight"` means a worker can interrupt a running statement on abort. `"before-start"` means the signal is checked when the statement reaches the front of the queue. In-process
 execution runs synchronously on the calling thread, so check the signal
 before starting and use bounded queries to keep that thread responsive.
 

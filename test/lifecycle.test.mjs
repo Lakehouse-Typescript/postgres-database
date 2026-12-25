@@ -10,6 +10,7 @@ test('a file worker starts from an inline ES module', async () => {
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import { Postgres } from ${JSON.stringify(entry.href)};
     const db = await Postgres.open('memory://', { worker: true });
+    if (db.cancellation !== 'in-flight') throw new Error('expected interruptible worker');
     try { console.log((await db.query('select 42 as n')).rows[0].n); }
     finally { await db.close(); }
   `]);
@@ -39,4 +40,20 @@ test('close releases the backend exactly once after a fatal error', async () => 
   assert.equal(db.closed, true);
   await Promise.all([db.close(), db.close()]);
   assert.equal(closed, 1);
+});
+
+test('cancellation reflects the backend capability and checks before sending', async () => {
+  for (const backend of [{}, { interrupt() {}, supportsInterrupt: false }, { interrupt() {} }]) {
+    const db = new Database({
+      greeting: new Uint8Array(), send: () => assert.fail('sent a cancelled query'),
+      close: async () => {}, ...backend,
+    });
+    try {
+      assert.equal(db.cancellation, backend.interrupt && backend.supportsInterrupt !== false ? 'in-flight' : 'before-start');
+      const reason = new Error('stopped');
+      await assert.rejects(db.query('select 1', [], { signal: AbortSignal.abort(reason) }), reason);
+    } finally {
+      await db.close();
+    }
+  }
 });

@@ -11,6 +11,8 @@ export interface Backend {
   send(messages: Uint8Array): Uint8Array | Promise<Uint8Array>;
   /** Stop the statements that are sent, until it is called with false. */
   interrupt?(on: boolean): void;
+  /** Set false when an interrupt hook is present but unavailable on this host. */
+  readonly supportsInterrupt?: boolean;
   /** The data folder as one compressed file. */
   save(): Promise<Uint8Array>;
   close(): Promise<void>;
@@ -266,7 +268,10 @@ class Session {
     try { return this.#one(this.#results(await this.#send(), null, undefined)).rowCount; } catch (e) { if (e instanceof DatabaseError) e.query = command; throw e; }
   }
   async copyTo(command: string): Promise<Uint8Array> { const parts: Uint8Array[] = []; this.#w.query(command); try { this.#results(await this.#send(), null, undefined, parts); } catch (e) { if (e instanceof DatabaseError) e.query = command; throw e; } const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; }
-  interrupt(on: boolean): void { this.#backend.interrupt?.(on); }
+  get supportsInterrupt(): boolean {
+    return typeof this.#backend.interrupt === 'function' && this.#backend.supportsInterrupt !== false;
+  }
+  interrupt(on: boolean): void { if (this.supportsInterrupt) this.#backend.interrupt?.(on); }
   close(): Promise<void> { this.ended = true; return this.#backend.close(); }
   save(): Promise<Uint8Array> { return this.#backend.save(); }
 }
@@ -288,6 +293,10 @@ export class Database extends Queryable {
   /** What autovacuum does on a server. */
   async #clean(): Promise<void> { const s = this.#s; if (s.ended || s.status !== 'I' || this.#closing) return; try { const { rows } = await s.query<{ name: string; vacuum: boolean; analyze: boolean }>(STALE); for (const t of rows) if ((t.vacuum || t.analyze) && !this.#closing) await s.query(`${t.vacuum ? `vacuum${t.analyze ? ' (analyze)' : ''}` : 'analyze'} ${t.name}`); } catch { /* it is tried again after the next change */ } s.changed = false; }
 
+  /** Signals are checked before execution. Interruptible backends can also stop a running statement. */
+  get cancellation(): 'before-start' | 'in-flight' {
+    return this.#s.supportsInterrupt ? 'in-flight' : 'before-start';
+  }
   /** True once close() was called or the server ended the session. */
   get closed(): boolean { return this.#closing !== null || this.#s.ended; }
   /** Settings the server reports, such as server_version and TimeZone. */

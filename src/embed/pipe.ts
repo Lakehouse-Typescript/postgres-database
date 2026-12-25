@@ -19,6 +19,7 @@ export class RemoteBackend implements Backend {
   save(): Promise<Uint8Array> { return this.#call({ save: true }); }
   /** The process table of the engine, where memory can be shared. */
   readonly #procs = typeof SharedArrayBuffer === 'undefined' ? undefined : newProcessTable(true, 2);
+  get supportsInterrupt(): boolean { return this.#procs !== undefined; }
   /** Stop statements from now on, until told otherwise. The signal is repeated, since one that comes before the statement has begun counts for nothing. */
   interrupt(on: boolean): void { const t = this.#procs; if (!t) return; clearInterval(this.#timer); if (on) { signalIn(t, 1, SIGINT); this.#timer = setInterval(() => signalIn(t, 1, SIGINT), 10); } else unsignalIn(t, 1, SIGINT); }
   async close(): Promise<void> { try { await this.#call({ close: true }); } finally { this.#port.end(); } }
