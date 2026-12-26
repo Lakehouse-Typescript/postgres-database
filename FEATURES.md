@@ -1,4 +1,6 @@
-# PostgreSQL database features
+# Postgres Database features
+
+[Quick start](README.md#quick-start) · [postgres-database](README.md)
 
 ## Embed PostgreSQL
 

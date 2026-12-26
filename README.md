@@ -1,10 +1,8 @@
-# postgres-database
+# Postgres Database — Embedded PostgreSQL in TypeScript
 
-Node.js 20+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Run PostgreSQL in Node.js or a browser, or start a TypeScript database server for psql and PostgreSQL drivers. Both modes use the TypeScript port of PostgreSQL 19, including SQL, PL/pgSQL, transactions, and indexes.
 
-Run an embedded PostgreSQL database in Node.js or a browser, or start a server
-for `psql` and PostgreSQL drivers. Both modes use the TypeScript port of PostgreSQL 19,
-including its SQL engine, PL/pgSQL, transactions, and indexes.
+Node.js 20+ · [`postgres-database` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
 
