@@ -73,6 +73,11 @@ export const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, 
 export const quoteLiteral = (text: string): string => (text.includes('\\') ? ` E'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'` : `'${text.replace(/'/g, "''")}'`);
 
 interface Prepared { name: string; params: number[]; fields: Field[] }
+/** Only a server error during Bind can ask query() to prepare the statement again. */
+class StalePlan {
+  readonly error: DatabaseError;
+  constructor(error: DatabaseError) { this.error = error; }
+}
 const KEEP_PREPARED = 100, KEEPS_PLANS = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'FETCH', 'MOVE', 'COPY', 'NOTIFY', 'LISTEN', 'UNLISTEN', 'CLOSE CURSOR', 'DECLARE CURSOR', 'START TRANSACTION', 'EXPLAIN', 'SHOW']);
 
 /** What a database and a transaction have in common. */
@@ -190,7 +195,9 @@ class Session {
     // A parser or notice handler can throw before the server reports its
     // settings and transaction status. Finish reading those messages first.
     let callbackError: { cause: unknown } | undefined;
+    let binding = known !== null;
     while (r.next()) switch (r.kind) {
+      case '2': binding = false; break; // BindComplete. Execute may now have side effects.
       case 'T': fields = this.#fields(r); read = this.#readers(fields, o); break;
       case 'D': {
         if (callbackError) break;
@@ -215,7 +222,13 @@ class Session {
       default: { const e = this.#common(r); if (e) error ??= e; }
     }
     if (callbackError) throw callbackError.cause;
-    if (error) throw error; return out;
+    if (error) {
+      // SQL functions can raise the same SQLSTATEs as the plan cache.
+      if (binding && ((error.code === '26000' && error.fields.R === 'FetchPreparedStatement') ||
+          (error.code === '0A000' && error.fields.R === 'RevalidateCachedQuery'))) throw new StalePlan(error);
+      throw error;
+    }
+    return out;
   }
   /** Statements that change tables or settings can change what a prepared statement means. */
   #forget(): void { for (const p of this.#prepared.values()) this.#w.closeStatement(p.name); this.#prepared.clear(); }
@@ -237,14 +250,14 @@ class Session {
       try { const values = params.map((v, i) => serialize(v, p.params[i], this.#o.serializers ?? {})); w.bind('', p.name, values); } catch (e) { w.rewind(start); w.sync(); this.#results(await this.#send(), null, o); throw e; }
       w.execute('').sync(); return this.#one(this.#results(await this.#send(), p.fields, o)) as Result<T>;
     } catch (e) {
-      // a plan that no longer fits: make a new one, when that changes nothing for the caller
-      if (e instanceof DatabaseError && (e.code === '26000' || (e.code === '0A000' && e.message.includes('cached plan')))) {
+      if (e instanceof StalePlan) {
         const stale = this.#prepared.get(text);
         if (stale) {
           this.#prepared.delete(text);
-          if (e.code !== '26000') this.#w.closeStatement(stale.name);
+          if (e.error.code !== '26000') this.#w.closeStatement(stale.name);
           if (!again && this.status === 'I') return this.query<T>(text, params, o, true);
         }
+        e = e.error;
       }
       if (e instanceof DatabaseError) { e.query = text; if (e.code === '42601' && e.message.includes('multiple commands')) (e as any).hint ??= 'Use exec() to run several statements.'; } throw e;
     }

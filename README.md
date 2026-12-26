@@ -66,6 +66,11 @@ await db.sql`select * from users where id = ${id}`;       // a template; values 
 await db.query('select 1, 2', [], { array: true });       // rows as arrays
 ```
 
+Outside a transaction, `query()` retries once if PostgreSQL rejects a missing
+or outdated prepared statement before execution. It never retries an execution
+or result parser error. If a parser throws while reading `INSERT ... RETURNING`,
+the insert may already have committed.
+
 A statement can be stopped with a signal when the database runs in a worker:
 
 ```js

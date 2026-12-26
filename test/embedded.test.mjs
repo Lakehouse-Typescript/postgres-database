@@ -32,6 +32,57 @@ test('statements that are run again', async (t) => {
   assert.equal((await db.query('update t set c = 1 where a < $1', [10])).rowCount, 10); assert.equal((await db.query('delete from t')).rowCount, 50);
 });
 
+test('a result parser failure never replays a committed write', async (t) => {
+  const db = await open(t);
+  await db.exec('create table t (n int)');
+  const insert = 'insert into t values ($1) returning n';
+  await db.query(insert, [1]);
+  await db.query(insert, [2]);
+  const error = new DatabaseError({ C: '26000', M: 'decoder failed', R: 'FetchPreparedStatement' });
+  let calls = 0;
+  const parsers = { [types.int4]: (v) => { if (++calls === 1) throw error; return Number(v); } };
+  await assert.rejects(db.query(insert, [3], { parsers }), (e) => e === error);
+  assert.equal(calls, 1);
+  assert.deepEqual((await db.query('select n from t order by n')).rows, [{ n: 1 }, { n: 2 }, { n: 3 }]);
+});
+
+test('execution errors with plan-related SQLSTATEs reach the caller once', async (t) => {
+  const db = await open(t);
+  await db.exec(`create sequence attempts;
+    create function run_once(code text) returns int language plpgsql as $$
+    begin
+      perform nextval('attempts');
+      -- This fails in FetchPreparedStatement, just like binding a missing plan.
+      if code = '26000' then execute 'execute missing';
+      elsif code is not null then raise exception 'cached plan error' using errcode = code;
+      end if;
+      return 42;
+    end $$`);
+  const query = 'select run_once($1)';
+  await db.query(query, [null]);
+  await db.query(query, [null]);
+  for (const code of ['26000', '0A000']) await assert.rejects(db.query(query, [code]), { code, query });
+  assert.deepEqual((await db.query('select last_value from attempts')).rows, [{ last_value: 4 }]);
+});
+
+test('a missing or invalidated plan is rebuilt before execution', async (t) => {
+  const db = await open(t);
+  await db.exec(`create table t (n int);
+    create function change_result() returns void language plpgsql as $$
+    begin alter table t add column extra int default 7; end $$;
+    create function drop_plans() returns void language plpgsql as $$
+    begin deallocate all; end $$`);
+  const insert = 'insert into t values ($1) returning *';
+  await db.query(insert, [1]);
+  await db.query(insert, [2]);
+  // SELECT keeps the client cache even when a function changes the server's plans.
+  await db.query('select change_result()');
+  assert.deepEqual((await db.query(insert, [3])).rows, [{ n: 3, extra: 7 }]);
+  await db.query('select drop_plans()');
+  assert.deepEqual((await db.query(insert, [4])).rows, [{ n: 4, extra: 7 }]);
+  assert.deepEqual((await db.query('select count(*) from t')).rows, [{ count: 4 }]);
+});
+
 test('errors', async (t) => {
   const db = await open(t); await db.exec('create table t (a int constraint small check (a < 10))');
   await assert.rejects(db.query('insert into t values ($1)', [11]), (e) => e instanceof DatabaseError && e.code === '23514' && e.constraint === 'small' && e.table === 't' && e.query === 'insert into t values ($1)');
