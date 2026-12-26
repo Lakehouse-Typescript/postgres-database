@@ -131,6 +131,9 @@ async function stoppable<T>(s: Session, signal: AbortSignal | undefined, work: (
 }
 
 async function runTransaction<T>(s: Session, work: (tx: Transaction) => Promise<T> | T, depth: number, options: TransactionOptions = {}): Promise<T> {
+  // BEGIN inside a transaction only warns. Our COMMIT or ROLLBACK would
+  // then end the caller's transaction, including work done before this call.
+  if (depth === 0 && s.status !== 'I') throw new Error('a transaction is already open, finish it before calling db.transaction()');
   await s.exec(depth ? `savepoint tx_${depth}` : `begin${options.isolation ? ` isolation level ${options.isolation}` : ''}${options.readOnly ? ' read only' : ''}${options.deferrable ? ' deferrable' : ''}`); const tx = new Transaction(s, depth);
   try {
     const result = await work(tx);

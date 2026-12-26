@@ -213,6 +213,31 @@ test('much data', async (t) => {
   assert.deepEqual((await db.query('select count(*), sum(b)::text s from t')).rows, [{ count: 16000, s: String([...Array(20000).keys()].filter((i) => i % 5).reduce((n, i) => n + (i % 1000) + (i % 3 ? 0 : 1), 0)) }]); assert.ok((await db.query('select sum(size)::int8 s from pg_ls_waldir()')).rows[0].s < 64 << 20);
 });
 
+for (const worker of [false, true]) test(`db.transaction leaves manual transactions alone, worker=${worker}`, async (t) => {
+  const db = await open(t, 'memory://', { worker });
+  await db.exec('create table ledger (id int)');
+  let calls = 0;
+  const work = (tx) => { calls++; return tx.query('insert into ledger values (2)'); };
+
+  // Check the session when the queued call runs, after BEGIN has completed.
+  await Promise.all([
+    db.exec('begin; insert into ledger values (1); savepoint caller'),
+    assert.rejects(db.transaction(work), /transaction is already open/),
+  ]);
+  assert.equal(calls, 0);
+  assert.deepEqual((await db.query('table ledger')).rows, [{ id: 1 }]);
+
+  await assert.rejects(db.query('select 1/0'), { code: '22012' });
+  await assert.rejects(db.transaction(work), /transaction is already open/);
+  await db.exec('rollback to caller');
+  assert.deepEqual((await db.query('table ledger')).rows, [{ id: 1 }]);
+
+  // A queued ROLLBACK makes the session available again.
+  await Promise.all([db.exec('rollback'), db.transaction(work)]);
+  assert.equal(calls, 1);
+  assert.deepEqual((await db.query('table ledger')).rows, [{ id: 2 }]);
+});
+
 for (const worker of [false, true]) test(`overlapping transaction calls, worker=${worker}`, async (t) => {
   const db = await open(t, 'memory://', { worker });
   await db.exec('create table changes (v int)');

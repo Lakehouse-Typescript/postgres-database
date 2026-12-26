@@ -120,6 +120,10 @@ An error in the function rolls everything back. Use `tx.rollback()` to end it ea
 Each `tx.transaction()` creates a savepoint. Use the nested callback’s transaction
 for all work inside it. The parent resumes when that savepoint finishes.
 
+If you start a transaction with SQL `BEGIN`, finish it with `COMMIT` or `ROLLBACK`
+before calling `db.transaction()`. While it is open, `db.transaction()` rejects
+without running the callback or ending your transaction.
+
 ### Notifications, copies and snapshots
 
 ```js
