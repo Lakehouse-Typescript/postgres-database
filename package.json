@@ -1,6 +1,6 @@
 {
   "name": "postgres-database",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Run PostgreSQL in Node.js or a browser, or start a TypeScript database server for psql and PostgreSQL drivers.",
   "repository": {
     "type": "git",
