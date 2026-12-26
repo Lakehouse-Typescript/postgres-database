@@ -13,6 +13,10 @@ const cases = [
   ['filter and sum', 'select sum(id) from bench where grp < 50'],
   ['group', 'select grp, sum(id) from bench group by grp order by grp'],
   ['text', "select count(*) from bench where label = 'item-123'"],
+  ['same length', "select count(*) from bench where label = 'item-12345'"],
+  ['text inequality', "select count(*) from mixed where tag <> 'group-10'"],
+  ['integer after text', 'select count(*) from mixed where id < 5000'],
+  ['text then sum', "select sum(id) from mixed where tag = 'group-10'"],
 ];
 const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 // The embedded engine runs on this thread. CPU time excludes waits for other processes.
@@ -27,7 +31,9 @@ try {
     sessions.push(db);
     await db.exec(`create table bench as
       select i as id, i % 100 as grp, 'item-' || i as label from generate_series(1, 50000) i;
-      analyze bench`);
+      analyze bench;
+      create table mixed as select 'group-' || grp as tag, id from bench;
+      analyze mixed`);
   }
   for (const [name, sql] of cases) {
     const expected = (await sessions[0].query(sql)).rows;

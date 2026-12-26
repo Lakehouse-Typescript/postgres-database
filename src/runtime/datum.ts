@@ -131,6 +131,18 @@ export function VARSIZE_ANY(p: any): number { const m: Mem = p.$m, o = p.$o, b =
 export function VARSIZE_ANY_EXHDR(p: any): number { const m: Mem = p.$m, o = p.$o, b = m.u8[o]; return b === 1 ? VARTAG_SIZE(m.u8[o + 1]) : (b & 1) === 1 ? (b >> 1) - 1 : ((m.dv.getUint32(o, true) >>> 2) & 0x3fffffff) - 4; }
 export function VARDATA_ANY(p: any): Ptr { return new Ptr(p.$m, p.$o + ((p.$m.u8[p.$o] & 1) === 1 ? 1 : 4)); }
 
+/** Byte equality for uncompressed, inline values. A short header on one side
+ * and a four-byte header on the other can describe the same payload. */
+export function inlineEqual(a: Ptr, b: Ptr): boolean | null {
+  if (VARATT_IS_EXTERNAL(a) || VARATT_IS_EXTERNAL(b) || VARATT_IS_COMPRESSED(a) || VARATT_IS_COMPRESSED(b)) return null;
+  const n = VARSIZE_ANY_EXHDR(a);
+  if (n !== VARSIZE_ANY_EXHDR(b)) return false;
+  const u = a.$m.u8, v = b.$m.u8;
+  let i = a.$o + (VARATT_IS_SHORT(a) ? 1 : 4), j = b.$o + (VARATT_IS_SHORT(b) ? 1 : 4);
+  for (const end = i + n; i < end; i++, j++) if (u[i] !== v[j]) return false;
+  return true;
+}
+
 // ---------------------------------------------------------------- tuples
 
 export function att_isnull(att: number, bits: Ptr): boolean { return (bits.$m.u8[bits.$o + (att >> 3)] & (1 << (att & 7))) === 0; }

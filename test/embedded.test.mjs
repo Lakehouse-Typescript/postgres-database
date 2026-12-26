@@ -146,6 +146,36 @@ test('compiled scans keep the right offset across nulls, padding and added colum
     [{ extra: 7, count: 1500, sum: 1125750 }, { extra: 9, count: 1500, sum: 3375750 }]);
 });
 
+test('compiled scans read past short, long and external text', async (t) => {
+  const db = await open(t);
+  await db.exec(`create table t (flag bool, label text, wide bigint, suffix text, id int);
+    alter table t alter column label set storage external;
+    insert into t select i % 2 = 0,
+      case i % 8 when 0 then '' when 1 then 'Hà Nội' when 2 then 'Hà NộI'
+        when 3 then repeat('a', 126) when 4 then repeat('a', 127)
+        when 5 then 'x' when 6 then 'xy' end,
+      9007199254740992 + i, 'end-' || i, i from generate_series(1, 2400) i;
+    insert into t values (true, repeat('z', 6000), 9007199254743393, 'end-2401', 2401)`);
+  // The filter reads up to label. The projection must resume at the right byte.
+  const { rows } = await db.query(`select wide, suffix, id from t where label <> 'Hà Nội' order by id`);
+  const expected = [];
+  for (let id = 1; id <= 2401; id++) {
+    if (id <= 2400 && (id % 8 === 1 || id % 8 === 7)) continue;
+    expected.push({ wide: 9007199254740992n + BigInt(id), suffix: 'end-' + id, id });
+  }
+  assert.deepEqual(rows, expected);
+  for (const [value, n] of [['', 300], ['Hà Nội', 300], ['a'.repeat(126), 300], ['a'.repeat(127), 300],
+    ['a'.repeat(126) + 'b', 0], ['z'.repeat(6000), 1], ['z'.repeat(5999) + 'x', 0]]) {
+    assert.deepEqual((await db.query('select count(*) n from t where label = $1', [value])).rows, [{ n }]);
+  }
+  assert.deepEqual((await db.query(`select count(*) n from t where id > 1200 and wide = 9007199254740992 + id
+    and suffix = 'end-' || id`)).rows, [{ n: 1201 }]);
+  // A nondeterministic collation can consider different bytes equal.
+  await db.exec("create collation ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+  assert.deepEqual((await db.query(`select count(*) filter (where label collate ci = 'Hà Nội') eq,
+    count(*) filter (where label collate ci <> 'Hà Nội') ne from t`)).rows, [{ eq: 600, ne: 1501 }]);
+});
+
 test('much data', async (t) => {
   const db = await open(t, 'memory://', { settings: { shared_buffers: '2MB' } }); await db.exec(`create table t (id int primary key, a text, b numeric); create index on t (b)`);
   for (let i = 0; i < 2; i++) await db.query('insert into t select i, md5(i::text), i % 1000 from generate_series($1::int, $1::int + 9999) i', [i * 10000]); await db.query('update t set b = b + 1 where id % 3 = 0'); await db.query('delete from t where id % 5 = 0'); await db.exec('vacuum analyze t');

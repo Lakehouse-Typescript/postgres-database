@@ -66,7 +66,7 @@ import { varatt_external } from '../../../include/varatt.ts';
 import { canonicalize_path } from '../../../port/path.ts';
 import { pg_strcasecmp } from '../../../port/pgstrcasecmp.ts';
 import { $, Arr, Datum, Layout, Mem, Ptr, Struct, addrOf, alignDown, alignPtr, allocArray, allocObjs, arrAt, asArr, byteBox, bytesOf, compareAs, copyText, elemAt, fieldRef, firstOf, memOf, memcmp, memcpy, memmove, memset, newArray, newBytes, numbers, offOf, ptrTo, samePtr, setArr, subArr, toInt8, typed, zeroArr } from '../../../runtime/c.ts';
-import { BoolGetDatum, CStringGetDatum, DatumGetBool, DatumGetCString, DatumGetInt16, DatumGetInt32, DatumGetInt64, DatumGetName, DatumGetPointer, DatumGetUInt32, DatumGetUInt64, Int32GetDatum, NameGetDatum, ObjectIdGetDatum, SET_VARSIZE, UInt64GetDatum, VARATT_IS_COMPRESSED, VARATT_IS_EXTERNAL, VARATT_IS_EXTERNAL_ONDISK, VARDATA, VARDATA_ANY, VARDATA_EXTERNAL, VARSIZE_ANY, VARSIZE_ANY_EXHDR, fetch_att, keyHash, shortKey } from '../../../runtime/datum.ts';
+import { BoolGetDatum, CStringGetDatum, DatumGetBool, DatumGetCString, DatumGetInt16, DatumGetInt32, DatumGetInt64, DatumGetName, DatumGetPointer, DatumGetUInt32, DatumGetUInt64, Int32GetDatum, NameGetDatum, ObjectIdGetDatum, SET_VARSIZE, UInt64GetDatum, VARATT_IS_COMPRESSED, VARATT_IS_EXTERNAL, VARATT_IS_EXTERNAL_ONDISK, VARDATA, VARDATA_ANY, VARDATA_EXTERNAL, VARSIZE_ANY, VARSIZE_ANY_EXHDR, fetch_att, inlineEqual, keyHash, shortKey } from '../../../runtime/datum.ts';
 import { elog, ereport } from '../../../runtime/error.ts';
 import { __ctype_b_loc, memchr, strchr, strlen, strncmp, strncpy } from '../../../runtime/libc.ts';
 import { MemoryContextAlloc, palloc, pfree, repalloc } from '../../../runtime/memory.ts';
@@ -1455,6 +1455,8 @@ export function texteq(fcinfo: FunctionCallInfoBaseData): Datum {
   if (mylocale.deterministic) {
     const arg1: Datum = fcinfo.args[0].value;
     const arg2: Datum = fcinfo.args[1].value;
+    const equal = inlineEqual(arg1, arg2);
+    if (equal !== null) return BoolGetDatum(equal);
     let len1: number = 0;
     let len2: number = 0;
     // Since we only care about equality or not-equality, we can avoid all
@@ -1500,6 +1502,8 @@ export function textne(fcinfo: FunctionCallInfoBaseData): Datum {
   if (mylocale.deterministic) {
     const arg1: Datum = fcinfo.args[0].value;
     const arg2: Datum = fcinfo.args[1].value;
+    const equal = inlineEqual(arg1, arg2);
+    if (equal !== null) return BoolGetDatum(!equal);
     let len1: number = 0;
     let len2: number = 0;
     // See comment in texteq()

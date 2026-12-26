@@ -198,7 +198,7 @@ export function writeExpr(state: ExprState): { text: string; values: any[] } | n
     const s = slot(name), { last_var: last, fixed, kind, known_desc: desc } = op.d.fetch;
     // A scan starts each row with an empty slot. Parent nodes often reuse
     // columns the scan already fetched, so keep their fetch step small.
-    const read = name === 'SCAN' && fixed && kind === TTSOpsBufferHeapTuple ? inlineReader(desc, last) : null;
+    const read = name === 'SCAN' && fixed && kind === TTSOpsBufferHeapTuple ? inlineReader(desc, last, (value) => w.use(value)) : null;
     const slow = `${w.use(slot_getsomeattrs_int)}(${s}, ${last});`;
     if (read === null) line(`if (${s}.tts_nvalid < ${last}) ${slow}`);
     else line(`if (${s}.tts_nvalid < ${last}) {

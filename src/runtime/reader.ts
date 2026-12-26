@@ -17,33 +17,32 @@ export type Reader = (m: Mem, tp: number, off: number, values: Arr<Datum>, isnul
 const MOST = 60;
 const GET: Record<number, string> = { 1: 'm.i8[AT]', 2: 'dv.getInt16(AT, true)', 4: 'dv.getInt32(AT, true)', 8: 'dv.getBigInt64(AT, true)' };
 
-/** Read a short fixed-width prefix of a tuple without nulls. Keep the generated
- * expression small and leave the slot ready to fetch the remaining columns. */
-export function inlineReader(desc: TupleDescData, to: number): string | null {
-  if (to < 1 || to > 8 || to > desc.firstNonCachedOffsetAttr) return null;
-  const reads: string[] = [];
-  let end = 0;
-  for (let i = 0; i < to; i++) {
-    const a = desc.compact_attrs[i];
-    if (!a.attbyval || a.attcacheoff < 0 || !GET[a.attlen]) return null;
-    reads.push(`values[${i}] = ${GET[a.attlen].replace('AT', `tp + ${a.attcacheoff}`)}; isnull[${i}] = false;`);
-    end = a.attcacheoff + a.attlen;
-  }
+/** Read a short prefix of a tuple without nulls, leaving the slot ready to
+ * fetch later columns. Use the same alignment and header rules as readerFor. */
+export function inlineReader(desc: TupleDescData, to: number, use: (value: any) => string): string | null {
+  if (to < 1 || to > 8 || to > desc.natts) return null;
+  const body = readerBody(desc.compact_attrs, 0, to, false);
+  if (!body) return null;
+  const helpers = body.needsPtr ? `const Ptr = ${use(Ptr)}, size = ${use(VARSIZE_ANY)}, strlen = ${use(strlen)};` : '';
   return `const m = t.$m, dv = m.dv, tp = t.$o + t.t_hoff, values = slot.tts_values, isnull = slot.tts_isnull;
-    ${reads.join('\n    ')}
-    slot.off = ${end};
+    ${helpers}
+    ${body.end === 'off' ? 'const u = m.u8; let off, p, b;' : ''}
+    ${body.text}
+    slot.off = ${body.end};
     slot.tts_nvalid = ${to};`;
 }
 
-/** The reader for the columns from `from` up to `to`, or null if there can't be one. With `nulls` it looks at the bitmap. */
-export function readerFor(attrs: CompactAttribute[], from: number, to: number, nulls: boolean): Reader | null {
+/** Generate column reads and the offset of the next unread column. */
+function readerBody(attrs: CompactAttribute[], from: number, to: number, nulls: boolean): { text: string; end: string; needsPtr: boolean } | null {
   if (to - from > MOST || to <= from) return null;
   const out: string[] = [];
+  let needsPtr = false;
   // where the next column starts: a number, or a variable from the first column whose length differs from row to row
   let known = from === 0 && !nulls ? 0 : -1;
   const leave = (): void => { if (known >= 0) { out.push(`off = ${known};`); known = -1; } };
   for (let i = from; i < to; i++) {
     const a = attrs[i], len = a.attlen, align = a.attalignby, before = out.length;
+    if (!a.attbyval || len <= 0) needsPtr = true;
     if (len > 0) {
       if (a.attbyval && GET[len] === undefined) return null;
       const read = (at: string): string => `values[${i}] = ${a.attbyval ? GET[len].replace('AT', at) : `new Ptr(m, ${at})`};`;
@@ -58,8 +57,15 @@ export function readerFor(attrs: CompactAttribute[], from: number, to: number, n
     }
     if (nulls) { const read = out.splice(before).join(' '); out.push(`if ((u[bits + ${i >> 3}] & ${1 << (i & 7)}) === 0) { values[${i}] = 0; isnull[${i}] = true; } else { ${read} isnull[${i}] = false; }`); } else out.push(`isnull[${i}] = false;`);
   }
-  const text = out.join('\n');
-  return compileText(['Ptr', 'size', 'strlen'], [Ptr, VARSIZE_ANY, strlen], `return function (m, tp, off, values, isnull, bits) {\nconst dv = m.dv, u = m.u8;${/\bp = /.test(text) ? ' let p, b;' : ''}\n${text}\nreturn ${known >= 0 ? known : 'off'};\n};`);
+  return { text: out.join('\n'), end: known >= 0 ? String(known) : 'off', needsPtr };
+}
+
+/** The reader for the columns from `from` up to `to`, or null if there can't be one. With `nulls` it looks at the bitmap. */
+export function readerFor(attrs: CompactAttribute[], from: number, to: number, nulls: boolean): Reader | null {
+  const body = readerBody(attrs, from, to, nulls);
+  if (!body) return null;
+  const { text, end } = body;
+  return compileText(['Ptr', 'size', 'strlen'], [Ptr, VARSIZE_ANY, strlen], `return function (m, tp, off, values, isnull, bits) {\nconst dv = m.dv, u = m.u8;${/\bp = /.test(text) ? ' let p, b;' : ''}\n${text}\nreturn ${end};\n};`);
 }
 
 /** The reader of a slot, for the columns it is asked for again and again. */
