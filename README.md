@@ -43,6 +43,8 @@ try {
 ```
 
 Use `Postgres.open('./data')` to keep the database between runs.
+For many inserts, use a multi-row statement or `db.copyFrom()` to avoid
+a separate round trip and commit for every row.
 
 ### In the browser
 
@@ -230,6 +232,10 @@ npm ci
 npm run build     # dist/: engine, commands, types and the ready-made data folder
 npm test
 ```
+
+Build as a regular user when possible. When building as root, the template
+step runs `initdb` as UID/GID 65534 in a temporary directory. That user must
+exist and have access to the Node executable. Server startup still rejects root.
 
 `src/backend`, `src/common`, `src/include`, `src/pl` and their neighbours are the
 ported sources, file by file as in PostgreSQL. `src/runtime` is what C and the

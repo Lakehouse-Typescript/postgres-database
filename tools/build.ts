@@ -40,7 +40,7 @@ for (const name of ['browser', 'worker']) await build({ ...own, entryPoints: [`s
 
 /** Read a real folder into memory. */
 function take(from: string, to: string, mem: MemoryFiles): void {
-  const s = fs.statSync(from); if (s.isDirectory()) { let p = ''; for (const part of to.split('/').filter(Boolean)) if (!mem.at((p += `/${part}`))) mem.mkdir(p, 0o700); for (const n of fs.readdirSync(from).sort()) take(path.join(from, n), `${to}/${n}`, mem); return; }
+  const s = fs.lstatSync(from); if (!s.isFile() && !s.isDirectory()) throw new Error(`Unexpected template entry: ${from}`); if (s.isDirectory()) { let p = ''; for (const part of to.split('/').filter(Boolean)) if (!mem.at((p += `/${part}`))) mem.mkdir(p, 0o700); for (const n of fs.readdirSync(from).sort()) take(path.join(from, n), `${to}/${n}`, mem); return; }
   const fd = mem.open(to, 0o102, 0o600); mem.write(fd, fs.readFileSync(from), 0); mem.close(fd);
 }
 const put = (name: string, b: Uint8Array): void => { fs.writeFileSync(path.join(dist, name), gzipSync(b, { level: 9 })); };
@@ -49,9 +49,37 @@ const put = (name: string, b: Uint8Array): void => { fs.writeFileSync(path.join(
 const share = new MemoryFiles(); for (const d of ['timezone', 'timezonesets', 'tsearch_data', 'extension']) take(at(`share/postgresql/${d}`), `${HOME}/share/postgresql/${d}`, share); take(at('share/postgresql/icu.bin'), `${HOME}/share/postgresql/icu.bin`, share); put('share.bin', pack(share, ''));
 
 if (process.argv.includes('--template') || !fs.existsSync(path.join(dist, 'template.bin'))) {
-  fs.rmSync(path.join(dist, 'template.bin'), { force: true }); const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'template-')), 'data');
-  const r = spawnSync(process.execPath, [at('bin/initdb.mjs'), '-D', dir, '-U', 'postgres', '--no-sync', '--no-instructions', '-c', 'timezone=Etc/UTC', '-c', 'log_timezone=Etc/UTC'], { stdio: 'inherit' }); if (r.status !== 0) throw new Error('initdb failed');
-  const mem = new MemoryFiles(); take(dir, DATA, mem); put('template.bin', pack(mem, '', (p) => p.startsWith(`${DATA}/pg_wal/`))); fs.rmSync(path.dirname(dir), { recursive: true });
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'template-')), dir = path.join(temp, 'data');
+  try {
+    // Even when a container builds as root, postgres --boot must run as a normal user.
+    // Stage only the files it needs, since the checkout itself can be under /root.
+    const user = process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : undefined;
+    if (user) {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      fs.chownSync(dir, user.uid, user.gid);
+      fs.mkdirSync(path.join(temp, 'bin'));
+      fs.mkdirSync(path.join(temp, 'dist'));
+      fs.copyFileSync(at('bin/initdb.mjs'), path.join(temp, 'bin/initdb.mjs'));
+      for (const name of ['cli.mjs', 'thread.mjs', ...texts.map((_, k) => `engine-${k}.mjs`)]) {
+        fs.copyFileSync(path.join(dist, name), path.join(temp, 'dist', name));
+      }
+      fs.cpSync(at('share'), path.join(temp, 'share'), { recursive: true });
+      fs.chmodSync(temp, 0o711);
+    }
+    const cwd = user ? temp : root;
+    // An explicit share directory tells initdb to bootstrap from source, even on --template rebuilds.
+    const r = spawnSync(process.execPath, ['bin/initdb.mjs', '-L', path.join(cwd, 'share/postgresql'), '-D', dir, '-U', 'postgres', '--no-sync', '--no-instructions', '-c', 'timezone=Etc/UTC', '-c', 'log_timezone=Etc/UTC'], {
+      cwd, ...user, stdio: 'inherit',
+      env: user ? { PATH: process.env.PATH, HOME: dir, POSTGRES_CACHE_DIR: '' } : process.env,
+    });
+    if (r.error) throw r.error;
+    if (r.status !== 0) throw new Error('initdb failed');
+    const mem = new MemoryFiles();
+    take(dir, DATA, mem);
+    put('template.bin', pack(mem, '', (p) => p.startsWith(`${DATA}/pg_wal/`)));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 // types: only those that the public files lead to
 const types = path.join(dist, 'types'); fs.rmSync(types, { recursive: true, force: true }); const all = fs.mkdtempSync(path.join(os.tmpdir(), 'types-'));
