@@ -2,6 +2,14 @@
   "name": "postgres-database",
   "version": "0.1.4",
   "description": "PostgreSQL 19 in TypeScript: the full server for psql and every driver, and an embedded database for Node.js and the browser",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/postgres-database.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/postgres-database#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/postgres-database/issues"
+  },
   "keywords": [
     "postgres",
     "postgresql",
