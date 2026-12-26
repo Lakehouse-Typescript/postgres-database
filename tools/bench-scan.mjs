@@ -9,6 +9,9 @@ if (process.argv[2]) builds.unshift((await import(pathToFileURL(resolve(process.
 const cases = [
   ['filter', 'select count(*) from bench where grp < 5'],
   ['range', 'select count(*) from bench where id between 10000 and 34999'],
+  ['short IN', 'select count(*) from bench where grp in (1, 17, 43, 98)'],
+  ['long IN', 'select count(*) from bench where grp in (1, 7, 17, 21, 32, 43, 45, 52, 68, 79, 80, 98)'],
+  ['NOT IN', 'select count(*) from bench where grp not in (1, 17, 43, 98)'],
   ['aggregate', 'select sum(grp) from bench'],
   ['filter and sum', 'select sum(id) from bench where grp < 50'],
   ['group', 'select grp, sum(id) from bench group by grp order by grp'],

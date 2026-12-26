@@ -125,6 +125,37 @@ test('a thread', async (t) => {
   let ticks = 0; const timer = setInterval(() => ticks++, 5); await db.query('select count(*) from generate_series(1, 300000)'); clearInterval(timer); assert.ok(ticks > 3); await assert.rejects(Postgres.open('memory://', { worker: true, database: 'nope' }), { code: '3D000' });
 });
 
+test('compiled integer membership preserves SQL nulls and exact bigint keys', async (t) => {
+  const db = await open(t);
+  await db.exec(`create table t as select i, nullif(i % 16, 0) as x,
+    9007199254740992 + i % 16 as wide from generate_series(1, 2400) i`);
+  const { rows } = await db.query(`select i,
+    x in (1, 1, 5) as hit, x not in (2, 4, null) as miss,
+    x in (1,2,3,4,5,6,7,8,null,10) as mixed,
+    x not in (1,2,3,4,5,6,7,8,9,10) as excluded,
+    (-x)::smallint = any('{ -1, -3 }'::smallint[]) as small,
+    wide in (9007199254740993, 9007199254740995) as exact,
+    x = any('{}'::int[]) as empty_any, x <> all('{}'::int[]) as empty_all,
+    x = any(array[i % 3, i % 5]) as varying,
+    x = all(array[1,2]) as all_eq, x <> any(array[1,2]) as any_ne
+    from t order by i`);
+  assert.equal(rows.length, 2400);
+  for (let i = 1; i <= rows.length; i++) {
+    const x = i % 16;
+    assert.deepEqual(rows[i - 1], {
+      i, hit: x ? x === 1 || x === 5 : null, miss: x === 2 || x === 4 ? false : null,
+      mixed: (x >= 1 && x <= 8) || x === 10 ? true : null, excluded: x ? x > 10 : null,
+      small: x ? x === 1 || x === 3 : null, exact: x === 1 || x === 3,
+      empty_any: false, empty_all: true, varying: x ? x === i % 3 || x === i % 5 : null,
+      all_eq: x ? false : null, any_ne: x ? true : null,
+    });
+  }
+  // Reuse the compiled shape with different constants.
+  for (const [list, n] of [['1,2,3', 450], ['4,4,5', 300], ['null,null,null', 0]]) {
+    assert.deepEqual((await db.query(`select count(*) n from t where x in (${list})`)).rows, [{ n }]);
+  }
+});
+
 test('compiled scans keep the right offset across nulls, padding and added columns', async (t) => {
   const db = await open(t);
   await db.exec(`create table t (flag bool, small smallint, id int, wide bigint);

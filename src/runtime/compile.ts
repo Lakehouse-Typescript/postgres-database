@@ -12,7 +12,16 @@ import { HEAP_HASNULL, HEAP_NATTS_MASK } from '../include/access/htup_details.ts
 import { inlineReader } from './reader.ts';
 import { NullableDatum } from '../include/postgres.ts';
 import { MakeExpandedObjectReadOnlyInternal } from '../backend/utils/adt/expandeddatum.ts';
-import { DatumGetFloat8, DatumGetInt64 } from './datum.ts';
+import { DatumGetFloat8, DatumGetInt16, DatumGetInt32, DatumGetInt64, DatumGetPointer, VARATT_IS_EXTENDED } from './datum.ts';
+import { arrAt } from './c.ts';
+import { INT2OID, INT4OID, INT8OID, TYPALIGN_SHORT, TYPALIGN_INT, TYPALIGN_DOUBLE } from '../include/catalog/pg_type_d.ts';
+import { T_Const, T_ScalarArrayOpExpr } from '../include/nodes/nodes.ts';
+import { list_nth_cell } from '../include/nodes/pg_list.inline.ts';
+import type { Const, ScalarArrayOpExpr } from '../include/nodes/primnodes.ts';
+import { ArrayType } from '../include/utils/array.ts';
+import { array_iter } from '../include/utils/arrayaccess.ts';
+import { array_iter_next, array_iter_setup } from '../include/utils/arrayaccess.inline.ts';
+import { ArrayGetNItems } from '../backend/utils/adt/arrayutils.ts';
 
 type Compiled = (state: ExprState, econtext: ExprContext, isnull: any) => any;
 
@@ -220,7 +229,10 @@ export function writeExpr(state: ExprState): { text: string; values: any[] } | n
     const op = steps[at], code = op.opcode;
     w.out = [];
     lines.push(w.out);
-    const helper = CALLS.get(code);
+    let helper = CALLS.get(code);
+    if (code === E.EEOP_SCALARARRAYOP || code === E.EEOP_HASHED_SCALARARRAYOP) {
+      helper = integerMembership(op) ?? helper;
+    }
     if (helper !== undefined) {
       V(op.resvalue); N(op.resnull);
       line(`${w.use(helper)}(state, ${w.constant(op)}, econtext);`);
@@ -358,6 +370,52 @@ export function writeExpr(state: ExprState): { text: string; values: any[] } | n
   if (heads.length > 0) body.push(heads.map((t) => `L${t}: {`).join(' '));
   for (let i = from; i < n; i++) { if (targets.has(i)) body.push('}'); body.push(...lines[i]); }
   return { text: `return function (state, econtext, isnull) {\n${top.join('\n')}\n${body.join('\n')}\n};\n//${w.names.join(',')}`, values: w.values };
+}
+
+// Only a constant RHS can be shared across rows. Bind its values to this
+// expression, never to the cache of compiled functions with the same shape.
+function integerMembership(op: ExprEvalStep): (() => void) | null {
+  const hashed = op.opcode === E.EEOP_HASHED_SCALARARRAYOP;
+  const step = hashed ? op.d.hashedscalararrayop : op.d.scalararrayop;
+  const expr = step.finfo.fn_expr as ScalarArrayOpExpr;
+  if (expr?.type !== T_ScalarArrayOpExpr || !step.finfo.fn_strict) return null;
+  const rhs: Const = list_nth_cell(expr.args, 1).ptr_value;
+  if (rhs.type !== T_Const || rhs.constisnull) return null;
+
+  // Hashed NOT IN uses the equality function and negates the lookup.
+  const oid = step.finfo.fn_oid, include = expr.useOr;
+  const equality = include || hashed;
+  let type: number, width: number, align: number, key: (value: any) => number | bigint;
+  if (oid === (equality ? 63 : 145)) {
+    type = INT2OID; width = 2; align = TYPALIGN_SHORT; key = DatumGetInt16;
+  } else if (oid === (equality ? 65 : 144)) {
+    type = INT4OID; width = 4; align = TYPALIGN_INT; key = DatumGetInt32;
+  } else if (oid === (equality ? 467 : 468)) {
+    type = INT8OID; width = 8; align = TYPALIGN_DOUBLE; key = DatumGetInt64;
+  } else return null;
+
+  const ptr = DatumGetPointer(rhs.constvalue);
+  if (VARATT_IS_EXTENDED(ptr)) return null;
+  const arr = ArrayType.of(ptr);
+  if (arr.elemtype !== type) return null;
+  const n = ArrayGetNItems(arr.ndim, arrAt(arr.$add(ArrayType.$size), 'i32'));
+  // Bound the extra memory alongside an existing executor hash table.
+  if (n === 0 || n > 4096) return null;
+  const values = new Set<number | bigint>(), it = new array_iter(), isnull = [false];
+  array_iter_setup(it, arr, width, true, align);
+  let hasNull = false;
+  for (let i = 0; i < n; i++) {
+    const value = array_iter_next(it, isnull, i);
+    if (isnull[0]) hasNull = true;
+    else values.add(value);
+  }
+  const scalar = step.fcinfo_data.args[0];
+  return () => {
+    const found = !scalar.isnull && values.has(key(scalar.value));
+    // A match decides the result even when another array element is NULL.
+    op.resnull[0] = scalar.isnull || (!found && hasNull);
+    op.resvalue[0] = found === include ? 1 : 0;
+  };
 }
 
 /** One step of an aggregate. */
