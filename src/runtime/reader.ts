@@ -4,7 +4,7 @@ import { Ptr, type Arr, type Datum, type Mem } from './c.ts';
 import { VARSIZE_ANY } from './datum.ts';
 import { strlen } from './libc.ts';
 import { compileAfter, compileText } from './compile.ts';
-import type { CompactAttribute } from '../include/access/tupdesc.ts';
+import type { CompactAttribute, TupleDescData } from '../include/access/tupdesc.ts';
 
 /**
  * Reads columns out of the bytes at `tp`. `off` is where the first of them may
@@ -16,6 +16,24 @@ export type Reader = (m: Mem, tp: number, off: number, values: Arr<Datum>, isnul
 /** Longer ones would take the compiler too long. */
 const MOST = 60;
 const GET: Record<number, string> = { 1: 'm.i8[AT]', 2: 'dv.getInt16(AT, true)', 4: 'dv.getInt32(AT, true)', 8: 'dv.getBigInt64(AT, true)' };
+
+/** Read a short fixed-width prefix of a tuple without nulls. Keep the generated
+ * expression small and leave the slot ready to fetch the remaining columns. */
+export function inlineReader(desc: TupleDescData, to: number): string | null {
+  if (to < 1 || to > 8 || to > desc.firstNonCachedOffsetAttr) return null;
+  const reads: string[] = [];
+  let end = 0;
+  for (let i = 0; i < to; i++) {
+    const a = desc.compact_attrs[i];
+    if (!a.attbyval || a.attcacheoff < 0 || !GET[a.attlen]) return null;
+    reads.push(`values[${i}] = ${GET[a.attlen].replace('AT', `tp + ${a.attcacheoff}`)}; isnull[${i}] = false;`);
+    end = a.attcacheoff + a.attlen;
+  }
+  return `const m = t.$m, dv = m.dv, tp = t.$o + t.t_hoff, values = slot.tts_values, isnull = slot.tts_isnull;
+    ${reads.join('\n    ')}
+    slot.off = ${end};
+    slot.tts_nvalid = ${to};`;
+}
 
 /** The reader for the columns from `from` up to `to`, or null if there can't be one. With `nulls` it looks at the bitmap. */
 export function readerFor(attrs: CompactAttribute[], from: number, to: number, nulls: boolean): Reader | null {

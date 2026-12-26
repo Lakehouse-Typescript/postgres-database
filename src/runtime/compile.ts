@@ -7,7 +7,9 @@ import { ExprEvalStep } from '../include/executor/execExpr.ts';
 import { AggStatePerGroupData } from '../include/executor/nodeAgg.ts';
 import * as E from '../include/executor/execExpr.ts';
 import * as X from '../backend/executor/execExprInterp.ts';
-import { slot_getsomeattrs_int } from '../backend/executor/execTuples.ts';
+import { slot_getsomeattrs_int, TTSOpsBufferHeapTuple } from '../backend/executor/execTuples.ts';
+import { HEAP_HASNULL, HEAP_NATTS_MASK } from '../include/access/htup_details.ts';
+import { inlineReader } from './reader.ts';
 import { NullableDatum } from '../include/postgres.ts';
 import { MakeExpandedObjectReadOnlyInternal } from '../backend/utils/adt/expandeddatum.ts';
 import { DatumGetFloat8, DatumGetInt64 } from './datum.ts';
@@ -193,8 +195,19 @@ export function writeExpr(state: ExprState): { text: string; values: any[] } | n
   const line = (s: string): void => { w.out.push(s); };
 
   const fetch = (name: string, op: ExprEvalStep): void => {
-    const s = slot(name), last = op.d.fetch.last_var;
-    line(`if (${s}.tts_nvalid < ${last}) ${w.use(slot_getsomeattrs_int)}(${s}, ${last});`);
+    const s = slot(name), { last_var: last, fixed, kind, known_desc: desc } = op.d.fetch;
+    // A scan starts each row with an empty slot. Parent nodes often reuse
+    // columns the scan already fetched, so keep their fetch step small.
+    const read = name === 'SCAN' && fixed && kind === TTSOpsBufferHeapTuple ? inlineReader(desc, last) : null;
+    const slow = `${w.use(slot_getsomeattrs_int)}(${s}, ${last});`;
+    if (read === null) line(`if (${s}.tts_nvalid < ${last}) ${slow}`);
+    else line(`if (${s}.tts_nvalid < ${last}) {
+      const slot = ${s};
+      const t = slot.tts_nvalid === 0 && slot.tts_ops === ${w.use(kind)} && slot.tts_tupleDescriptor === ${w.use(desc)} && slot.tuple?.t_data;
+      if (t && !(t.t_infomask & ${HEAP_HASNULL}) && (t.t_infomask2 & ${HEAP_NATTS_MASK}) >= ${last}) {
+        ${read}
+      } else ${slow}
+    }`);
     if (targets.size === 0 && !fetched.has(name) && name !== 'OLD' && name !== 'NEW') { fetched.add(name); line(`const ${s}$v = ${s}.tts_values, ${s}$n = ${s}.tts_isnull;`); }
   };
   const variable = (name: string, op: ExprEvalStep): void => { const k = op.d.var.attnum; const v = values(name), nn = nulls(name); line(`${w.set(V(op.resvalue), `${v}[${k}]`)} ${w.set(N(op.resnull), `${nn}[${k}]`)}`); };

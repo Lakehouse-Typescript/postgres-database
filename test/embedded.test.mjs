@@ -125,6 +125,27 @@ test('a thread', async (t) => {
   let ticks = 0; const timer = setInterval(() => ticks++, 5); await db.query('select count(*) from generate_series(1, 300000)'); clearInterval(timer); assert.ok(ticks > 3); await assert.rejects(Postgres.open('memory://', { worker: true, database: 'nope' }), { code: '3D000' });
 });
 
+test('compiled scans keep the right offset across nulls, padding and added columns', async (t) => {
+  const db = await open(t);
+  await db.exec(`create table t (flag bool, small smallint, id int, wide bigint);
+    insert into t select i % 2 = 0, -i, i, 9007199254740992 + i from generate_series(1, 1500) i;
+    alter table t add column extra int default 7;
+    alter table t add column label text default 'old';
+    insert into t select i % 2 = 0, case when i % 3 <> 0 then -i end, i, 9007199254740992 + i, 9, 'row-' || i
+      from generate_series(1501, 3000) i`);
+  const { rows } = await db.query(`select id, small, wide, extra, label from t
+    where flag and wide > 9007199254740992 order by id`);
+  assert.equal(rows.length, 1500);
+  for (let i = 2; i <= 3000; i += 2) {
+    assert.deepEqual(rows[i / 2 - 1], {
+      id: i, small: i > 1500 && i % 3 === 0 ? null : -i, wide: 9007199254740992n + BigInt(i),
+      extra: i <= 1500 ? 7 : 9, label: i <= 1500 ? 'old' : `row-${i}`,
+    });
+  }
+  assert.deepEqual((await db.query('select extra, count(*), sum(id) from t where extra >= 7 group by extra order by extra')).rows,
+    [{ extra: 7, count: 1500, sum: 1125750 }, { extra: 9, count: 1500, sum: 3375750 }]);
+});
+
 test('much data', async (t) => {
   const db = await open(t, 'memory://', { settings: { shared_buffers: '2MB' } }); await db.exec(`create table t (id int primary key, a text, b numeric); create index on t (b)`);
   for (let i = 0; i < 2; i++) await db.query('insert into t select i, md5(i::text), i % 1000 from generate_series($1::int, $1::int + 9999) i', [i * 10000]); await db.query('update t set b = b + 1 where id % 3 = 0'); await db.query('delete from t where id % 5 = 0'); await db.exec('vacuum analyze t');
