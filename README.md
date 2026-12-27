@@ -268,6 +268,17 @@ operating system provide there: memory, files, processes, locks. `src/engine`,
 `src/node`, `src/embed` and `src/client` are the ways to run it. `tools/port`
 contains the tools the port was made with.
 
+### Check worker cleanup
+
+The lifecycle tests open a file worker from an inline module, cancel work
+before dispatch and check that a failed exchange releases the backend exactly
+once.
+
+```sh
+npm run build
+node --test test/lifecycle.test.mjs
+```
+
 ## Verify the row shape at runtime
 
 Use `unknown` for a query that crosses a trust boundary. Validate each
