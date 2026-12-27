@@ -195,7 +195,15 @@ class Session {
 
   #fields(r: Reader): Field[] { const n = r.int16(), out: Field[] = []; for (let i = 0; i < n; i++) { const name = r.string(), table = r.uint32(), column = r.int16(), type = r.uint32(); r.int16(); const modifier = r.int32(); r.int16(); out.push({ name, type, table, column, modifier }); } return out; }
   #readers(fields: Field[], o: QueryOptions | undefined): (Parser | null)[] {
-    return fields.map((f) => { const own = o?.parsers; if (own) return parserFor(f.type, { ...this.#o.parsers, ...own }); let p = this.#parsers.get(f.type); if (p === undefined) this.#parsers.set(f.type, (p = parserFor(f.type, this.#o.parsers ?? {}))); return p; });
+    return fields.map(({ type }) => {
+      const own = o?.parsers;
+      if (own) return parserFor(type, { ...this.#o.parsers, ...own });
+      const cached = this.#parsers.get(type);
+      if (cached !== undefined) return cached;
+      const parser = parserFor(type, this.#o.parsers ?? {});
+      this.#parsers.set(type, parser);
+      return parser;
+    });
   }
   /** Read the results of statements up to the end of the answer. */
   #results(r: Reader, known: Field[] | null, o: QueryOptions | undefined, copied?: Uint8Array[]): Result[] {
@@ -285,7 +293,11 @@ class Session {
     return typeof this.#backend.interrupt === 'function' && this.#backend.supportsInterrupt !== false;
   }
   interrupt(on: boolean): void { if (this.supportsInterrupt) this.#backend.interrupt?.(on); }
-  close(): Promise<void> { this.ended = true; return this.#closing ??= this.#backend.close(); }
+  close(): Promise<void> {
+    this.ended = true;
+    this.#closing ??= this.#backend.close();
+    return this.#closing;
+  }
   save(): Promise<Uint8Array> { return this.#backend.save(); }
 }
 
@@ -337,4 +349,18 @@ export class Database extends Queryable {
   /** Finish what is running and shut the database down. */
   close(): Promise<void> { if (!this.#closing) { clearTimeout(this.#timer); this.#closing = this.#last.then(() => this.#s.close()); } return this.#closing; }
   [Symbol.asyncDispose](): Promise<void> { return this.close(); }
+}
+
+/** Match DatabaseError and optionally narrow its SQLSTATE. */
+export function isDatabaseError<Code extends DatabaseError['code']>(
+  error: unknown, code: Code, ...others: Code[]
+): error is DatabaseError & { readonly code: Code };
+export function isDatabaseError(
+  error: unknown, ...codes: DatabaseError['code'][]
+): error is DatabaseError;
+export function isDatabaseError(
+  error: unknown, ...codes: DatabaseError['code'][]
+): error is DatabaseError {
+  return error instanceof DatabaseError &&
+    (codes.length === 0 || codes.includes(error.code));
 }

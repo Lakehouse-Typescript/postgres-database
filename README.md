@@ -240,6 +240,13 @@ create collation any_case (provider = icu, locale = 'und-u-ks-level2', determini
 create database shop template template0 locale_provider icu icu_locale 'fr' locale 'C';
 ```
 
+## Narrow caught errors
+
+Import `isDatabaseError` from `postgres-database` to narrow a caught value.
+`isDatabaseError(error, '23505')` checks the class and the exact
+`code`. Pass several values to handle a group, or just the error to
+match the whole class.
+
 ## Building
 
 ```sh
