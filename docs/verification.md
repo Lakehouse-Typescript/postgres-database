@@ -15,8 +15,10 @@ npm run check
 npm test
 ```
 
-The restore tests cover partial writes, incomplete snapshots and snapshots
-loaded from a view into a reusable buffer.
+The restore tests cover partial writes, retries, cluster versions and snapshots
+loaded from a view into a reusable buffer. The client tests check that a parser
+error leaves a completed write intact and that each nested transaction owns
+its savepoint. The server tests connect over TCP and a Unix socket.
 
 ## Exercise browser storage
 
@@ -29,7 +31,7 @@ BROWSER=webkit npm run test:browser
 
 Chromium is the default. Set `BROWSER_BIN` to use a compatible local executable.
 These checks exercise Web Locks across tabs, worker commits, deletion, startup
-errors and storage failures. They force an IndexedDB abort and an exception
+retries, fatal errors and protocol shutdown. They force an IndexedDB abort and an exception
 while requests are being queued. Each test reopens the database and checks
 the rows that survived.
 

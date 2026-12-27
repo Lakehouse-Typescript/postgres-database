@@ -1,22 +1,36 @@
 // A database in a worker of the browser or a thread of Node.js: the client's
 // side, which passes messages on, and the worker's side, which answers them.
-import { DatabaseError, type Backend } from '../client/client.ts';
+import { DatabaseError, type Backend, type SaveOptions } from '../client/client.ts';
 import { newProcessTable, signalIn, unsignalIn } from '../runtime/shared.ts';
 
 /** What Worker of the browser and Worker of node:worker_threads have in common, once wrapped. */
 export interface Port { post(m: any, move?: ArrayBuffer[]): void; listen(f: (m: any) => void, failed: (e: Error) => void): void; end(): void }
 const SIGINT = 2;
-type Call = { id: number; open?: any; send?: Uint8Array; save?: true; close?: true };
+type Call = { id: number; open?: any; send?: Uint8Array; scope?: string; save?: SaveOptions['compression']; close?: true };
 
 export class RemoteBackend implements Backend {
+  sessionEnded = false;
   greeting!: Uint8Array; readonly #port: Port; #id = 0; #failed: Error | null = null; #timer: any = null; readonly #waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>();
   private constructor(port: Port) {
-    this.#port = port; port.listen((m) => { const w = this.#waiting.get(m.id); if (!w) return; this.#waiting.delete(m.id); if (m.fields) w.no(new DatabaseError(m.fields)); else if (m.error) w.no(m.error); else w.ok(m.value); }, (e) => { this.#failed = e; for (const w of this.#waiting.values()) w.no(e); this.#waiting.clear(); });
+    this.#port = port;
+    port.listen((m) => {
+      const w = this.#waiting.get(m.id);
+      if (!w) return;
+      this.#waiting.delete(m.id);
+      if (m.ended) this.sessionEnded = true;
+      if (m.fields) w.no(new DatabaseError(m.fields));
+      else if (m.error) w.no(m.error);
+      else w.ok(m.value);
+    }, (e) => {
+      this.#failed = e;
+      for (const w of this.#waiting.values()) w.no(e);
+      this.#waiting.clear();
+    });
   }
   static async open(port: Port, options: any): Promise<RemoteBackend> { const b = new RemoteBackend(port); try { b.greeting = await b.#call({ open: { ...options, procs: b.#procs } }); return b; } catch (e) { port.end(); throw e; } }
   #call(c: Omit<Call, 'id'>, move?: ArrayBuffer[]): Promise<any> { if (this.#failed) return Promise.reject(this.#failed); const id = ++this.#id; return new Promise((ok, no) => { this.#waiting.set(id, { ok, no }); this.#port.post({ id, ...c }, move); }); }
-  send(messages: Uint8Array): Promise<Uint8Array> { return this.#call({ send: messages }, [messages.buffer as ArrayBuffer]); }
-  save(): Promise<Uint8Array> { return this.#call({ save: true }); }
+  send(messages: Uint8Array, scope?: string): Promise<Uint8Array> { return this.#call({ send: messages, scope }, [messages.buffer as ArrayBuffer]); }
+  save(compression: SaveOptions['compression'] = 'gzip'): Promise<Uint8Array> { return this.#call({ save: compression }); }
   /** The process table of the engine, where memory can be shared. */
   readonly #procs = typeof SharedArrayBuffer === 'undefined' ? undefined : newProcessTable(true, 2);
   get supportsInterrupt(): boolean { return this.#procs !== undefined; }
@@ -31,7 +45,15 @@ export function serve(port: Omit<Port, 'end'>, open: (options: any) => Promise<B
   port.listen((c: Call) => {
     if (c.open !== undefined) backend = open(c.open);
     last = last.then(async () => {
-      try { const b = await backend, value = c.open !== undefined ? b.greeting : c.send ? await b.send(c.send) : c.save ? await b.save() : await b.close(); port.post({ id: c.id, value }); } catch (e) { port.post(e instanceof DatabaseError ? { id: c.id, fields: e.fields } : { id: c.id, error: e instanceof Error ? e : new Error(String(e)) }); }
+      try {
+        const b = await backend;
+        const value = c.open !== undefined ? b.greeting : c.send ? await b.send(c.send, c.scope) : c.save ? await b.save(c.save) : await b.close();
+        // Each snapshot owns its buffer, so a worker can hand it directly to the caller.
+        const move = c.save && value instanceof Uint8Array && value.buffer instanceof ArrayBuffer ? [value.buffer] : undefined;
+        port.post({ id: c.id, value, ended: b.sessionEnded }, move);
+      } catch (e) {
+        port.post(e instanceof DatabaseError ? { id: c.id, fields: e.fields } : { id: c.id, error: e instanceof Error ? e : new Error(String(e)) });
+      }
     });
   }, () => {});
 }

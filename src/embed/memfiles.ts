@@ -76,7 +76,8 @@ export class MemoryFiles implements FileSystem {
     return end;
   }
   write(fd: number, buf: Uint8Array, pos: number): number {
-    const n = this.#open[fd]; if (!n) return -ERRNO.EBADF; const end = buf.length;
+    const n = this.#open[fd]; if (!n) return -ERRNO.EBADF; if (n.names) return -ERRNO.EISDIR;
+    const end = buf.length; if (!end) return 0;
     for (let at = 0; at < end; ) {
       const i = Math.floor((pos + at) / BLOCK), o = (pos + at) % BLOCK, k = Math.min(BLOCK - o, end - at), part = k === end ? buf : buf.subarray(at, at + k); at += k;
       let b = n.blocks[i] ?? null; if (b === null) { if (isZero(part)) { while (n.blocks.length < i) n.blocks.push(null); n.blocks[i] = null; if ((i * BLOCK) + o + k > n.size) this.#touched(n, i); continue; } while (n.blocks.length < i) n.blocks.push(null); n.blocks[i] = b = new Uint8Array(BLOCK); }
@@ -124,6 +125,13 @@ export class MemoryFiles implements FileSystem {
 
 const about = (n: Node): FileStat => ({ mode: n.mode, size: n.names ? 4096 : n.size, ino: n.ino, dev: 1, nlink: n.links, uid: 1000, gid: 1000, atimeMs: n.mtime, mtimeMs: n.mtime, ctimeMs: n.mtime });
 function isZero(b: Uint8Array): boolean {
-  if (b.length === 0 || b[0] !== 0 || b[b.length - 1] !== 0) return b.length === 0; let i = 0; for (; i < b.length && (b.byteOffset + i) % 8; i++) if (b[i]) return false;
-  const w = new Float64Array(b.buffer, b.byteOffset + i, (b.length - i) >> 3); const v = new Int32Array(w.buffer, w.byteOffset, w.length * 2); for (let k = 0; k < v.length; k++) if (v[k]) return false; for (i += v.length * 4; i < b.length; i++) if (b[i]) return false; return true;
+  if (!b.length) return true;
+  if (b[0] || b[b.length - 1]) return false;
+  let i = 0;
+  for (; i < b.length && (b.byteOffset + i) % 4; i++) if (b[i]) return false;
+  if (i === b.length) return true;
+  const words = new Int32Array(b.buffer, b.byteOffset + i, (b.length - i) >> 2);
+  for (const word of words) if (word) return false;
+  for (i += words.byteLength; i < b.length; i++) if (b[i]) return false;
+  return true;
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -15,7 +16,7 @@ const run = (command, ...args) => new Promise((ok) => { execFile(process.execPat
 /** The smallest client: one query, all rows as arrays of text. */
 function query(port, sql, user = 'postgres') {
   return new Promise((ok, no) => {
-    const s = net.connect(port, 'localhost'), rows = []; let left = Buffer.alloc(0), asked = false, error = null; s.on('error', no); s.on('close', () => no(new Error('the server closed the connection')));
+    const s = net.connect(typeof port === 'number' ? { port, host: 'localhost' } : { path: port }), rows = []; let left = Buffer.alloc(0), asked = false, error = null; s.on('error', no); s.on('close', () => no(new Error('the server closed the connection')));
     s.on('connect', () => { const b = Buffer.from(`\0\0\0\0\0\x03\0\0user\0${user}\0database\0postgres\0\0`, 'latin1'); b.writeInt32BE(b.length); s.write(b); });
     s.on('data', (d) => { left = Buffer.concat([left, d]); while (left.length >= 5 && left.length > left.readInt32BE(1)) { const n = left.readInt32BE(1) + 1, k = String.fromCharCode(left[0]), m = left.subarray(5, n); left = left.subarray(n); if (k === 'E') { error = new Error(/\0M([^\0]*)/.exec(m.toString())[1]); if (!asked) { s.destroy(); no(error); return; } } if (k === 'D') { const row = []; for (let i = 0, at = 2; i < m.readInt16BE(0); i++) { const l = m.readInt32BE(at); at += 4; row.push(l < 0 ? null : m.toString('utf8', at, at + l)); if (l > 0) at += l; } rows.push(row); } if (k === 'Z') { if (asked) { s.end(); if (error) no(error); else ok(rows); return; } asked = true; const q = Buffer.from(`Q\0\0\0\0${sql}\0`); q.writeInt32BE(q.length - 1, 1); s.write(q); } } });
   });
@@ -29,6 +30,57 @@ test('a server in this process', { skip: root && 'needs a user other than root' 
     await assert.rejects(query(server.port, 'select 1/0'), /division by zero/); await server.stop(round ? 'immediate' : 'fast');
   }
   const again = await Server.start({ dataDir, port: 0 }); assert.deepEqual(await query(again.port, 'select sum(a) from t'), [['5050']]); await again.stop(); await assert.rejects(Server.start({ dataDir, port: 0, settings: { nonsense: true } }), /could not start/);
+});
+
+test('server.url reaches the active Unix socket', { skip: root || process.platform === 'win32' }, async () => {
+  const socketDir = path.join(tmp, 'socket here');
+  fs.mkdirSync(socketDir);
+  const server = await Server.start({ dataDir: path.join(tmp, 'socket-data'), port: 0, host: '', socketDir });
+  try {
+    const url = new URL(server.url);
+    assert.equal(decodeURIComponent(url.hostname), socketDir);
+    assert.equal(Number(url.port), server.port);
+    const socket = path.join(decodeURIComponent(url.hostname), '.s.PGSQL.' + url.port);
+    assert.deepEqual(await query(socket, 'select 42', url.username), [['42']]);
+  } finally { await server.stop(); }
+});
+
+test('readiness follows the configured data directory', { skip: root, timeout: 60_000 }, async () => {
+  const active = path.join(tmp, 'active');
+  await initdb({ dataDir: active, username: 'postgres' });
+  const server = await Server.start({
+    dataDir: path.join(tmp, 'config'), port: 0, settings: { data_directory: active },
+  });
+  try {
+    assert.equal(server.dataDir, active);
+    assert.deepEqual(await query(server.port, 'show data_directory'), [[active]]);
+  } finally { await server.stop(); }
+});
+
+test('the CLI announces a usable ephemeral port on startup and restart', { skip: root, timeout: 90_000 }, async () => {
+  const dataDir = path.join(tmp, 'cli');
+  for (let i = 0; i < 2; i++) {
+    const child = spawn(process.execPath, [bin('postgres-database'), dataDir, '--port=0']);
+    const exited = once(child, 'exit');
+    let output = '';
+    child.stderr.on('data', chunk => { output += chunk; });
+    try {
+      const address = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('server startup timed out: ' + output)), 40_000);
+        child.stdout.on('data', chunk => {
+          output += chunk;
+          const match = output.match(/connect with: psql "([^"]+)"/);
+          if (match) { clearTimeout(timer); resolve(new URL(match[1])); }
+        });
+        child.once('exit', () => { clearTimeout(timer); reject(new Error(output)); });
+      });
+      assert.ok(Number(address.port) > 0);
+      assert.deepEqual(await query(Number(address.port), 'select 42', address.username), [['42']]);
+    } finally {
+      if (child.exitCode === null) child.kill('SIGINT');
+      await exited;
+    }
+  }
 });
 
 test('a stop while the server recovers', { skip: root && 'needs a user other than root' }, async () => {

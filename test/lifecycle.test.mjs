@@ -38,6 +38,7 @@ test('close releases the backend exactly once after a fatal error', async () => 
   });
   await assert.rejects(db.query('select 1'), { code: '57P01' });
   assert.equal(db.closed, true);
+  assert.equal(closed, 1);
   await Promise.all([db.close(), db.close()]);
   assert.equal(closed, 1);
 });

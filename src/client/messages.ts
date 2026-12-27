@@ -56,6 +56,7 @@ export class Reader {
   next(): boolean { this.at = this.end; if (this.at >= this.#b.length) return false; this.kind = String.fromCharCode(this.#b[this.at]); this.end = this.at + 1 + this.#v.getInt32(this.at + 1); this.at += 5; return true; }
   byte(): number { return this.#b[this.at++]; }
   int16(): number { const n = this.#v.getInt16(this.at); this.at += 2; return n; }
+  uint16(): number { const n = this.#v.getUint16(this.at); this.at += 2; return n; }
   int32(): number { const n = this.#v.getInt32(this.at); this.at += 4; return n; }
   uint32(): number { return this.int32() >>> 0; }
   string(): string { const e = this.#b.indexOf(0, this.at), s = decoder.decode(this.#b.subarray(this.at, e)); this.at = e + 1; return s; }

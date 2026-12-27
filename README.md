@@ -4,7 +4,7 @@ Run PostgreSQL in Node.js or a browser, or start a TypeScript database server fo
 
 Node.js 20+ · [`postgres-database` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
+[Quick start](#quick-start) · [Row validation](#verify-the-row-shape-at-runtime) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Embedded](#embedded) · [Server](#server) · [Building](#building) · [License](#license)
 
 ## Quick start
 
@@ -14,9 +14,10 @@ Install the package in your project.
 npm install postgres-database
 ```
 
-Save `users.mjs` in the same directory and run `node users.mjs`. The example creates
-an in-memory table, inserts two users in one statement, and prints `Ada`.
-The JSON containment operator `@>` selects the user with an admin tag.
+Save the [embedded example](#embedded) as `users.mjs` in the same directory
+and run `node users.mjs`. The example creates
+an in-memory table, inserts two users in one statement, and prints `Ada Ben`.
+The JSON containment operator `@>` selects each user by their admin tag.
 
 ## Embedded
 
@@ -47,8 +48,7 @@ try {
 ```
 
 Use `Postgres.open('./data')` to keep the database between runs.
-For many inserts, use a multi-row statement or `db.copyFrom()` to avoid
-a separate round trip and commit for every row.
+Batch inserts with a multi-row statement or `db.copyFrom()` to share a round trip and commit across rows.
 
 ### In the browser
 
@@ -70,6 +70,10 @@ the write. If storage rejects a flush, the operation rejects, `db.closed`
 becomes true, and the lock is released. Open the same name again to recover
 the last durable state. Ordinary SQL errors follow PostgreSQL transaction rules.
 
+The first successful open saves the initial snapshot and startup changes together.
+To retry the first open, reuse the same name and snapshot. A fatal error
+or protocol shutdown releases the lock before the operation settles.
+
 ### Queries
 
 ```js
@@ -78,6 +82,9 @@ await db.exec('create table a (x int); select 1');        // a script
 await db.sql`select * from users where id = ${id}`;       // a template; values stay values
 await db.query('select 1, 2', [], { array: true });       // rows as arrays
 ```
+
+Each `query()` accepts up to 65,535 parameters. For larger batches, split the
+rows across statements in a transaction or use `copyFrom()`.
 
 A statement can be stopped with a signal when the database runs in a worker:
 
@@ -126,14 +133,20 @@ await db.transaction(async (tx) => {
 
 Use `tx` inside the function. Calls on `tx` run in order, including calls made
 together with `Promise.all()`. Other calls on `db` wait until the transaction ends.
-An error in the function rolls everything back. Use `tx.rollback()` to end it early.
+Return from the callback to commit. Throw an error or call `await tx.rollback()`
+to roll back. Read `tx.closed` to check whether the transaction has ended.
 
 Each `tx.transaction()` creates a savepoint. Use the nested callback’s transaction
 for all work inside it. The parent resumes when that savepoint finishes.
+You can also make your own SQL savepoints inside the callback. Commands that
+would end the managed transaction or discard its savepoint raise SQLSTATE `2D000`.
 
-If you start a transaction with SQL `BEGIN`, finish it with `COMMIT` or `ROLLBACK`
-before calling `db.transaction()`. While it is open, `db.transaction()` rejects
-without running the callback or ending your transaction.
+Pass options as the second argument to `db.transaction()`, for example
+`{ isolation: 'serializable', readOnly: false, deferrable: false }`. Omitted
+options inherit session defaults. Explicit values apply to this transaction.
+
+For direct SQL control, use `db.exec()` with `BEGIN` and finish with `COMMIT`
+or `ROLLBACK` before calling `db.transaction()`.
 
 ### Notifications, copies and snapshots
 
@@ -149,7 +162,15 @@ const saved = await db.save();                                  // one compresse
 const copy = await Postgres.open('memory://', { load: saved }); // a database of its own
 ```
 
+`db.save()` uses gzip by default. For an in-memory handoff or a store that compresses
+its own pages, use `await db.save({ compression: 'none' })`. The raw checkpoint takes
+more space and skips compression. `Postgres.open` recognizes both formats on load.
+
+Call `db.listen()` and its stop function between transactions. Each registration
+has its own stop function, even when several registrations use the same callback.
+
 `copyFrom()` accepts text, bytes, or an iterable of text or byte chunks.
+Consecutive strings can split a Unicode character across chunks.
 The database reserves the copy’s place in the queue as soon as the call starts.
 It buffers the input before sending it to PostgreSQL, so the producer can reuse
 a byte buffer between chunks.
@@ -182,7 +203,9 @@ From your project directory, start the server as a regular user on a free local 
 npx postgres-database ./pgdata --port 5432
 ```
 
-In a second terminal, connect with `psql`.
+The command prints a connection URL when the server is ready, including on
+restart. Use `--port 0` to choose a free port. In a second terminal, connect
+with `psql` using the printed URL.
 
 ```sh
 psql "postgresql://postgres@localhost:5432/postgres"
@@ -199,6 +222,12 @@ const server = await Server.start({ dataDir: './pgdata', port: 5432, init: { pas
 console.log(server.url);
 await server.stop();
 ```
+
+Use `port: 0` to choose a free port and read it from `server.port`.
+`server.dataDir` reports the active folder, including when `data_directory`
+points to a separate location from the configuration files. For a
+Unix socket, set `host: ''` and `socketDir` to an existing directory.
+`server.url` includes the encoded socket directory so `psql` can use it directly.
 
 TLS works as in the original: put `ssl = on`, `ssl_cert_file` and `ssl_key_file` into
 `postgresql.conf`. Client certificates, SCRAM with channel binding, revocation lists and
@@ -249,6 +278,8 @@ Import `isDatabaseError` from `postgres-database` or
 match the whole class.
 
 ## Building
+
+Use Node.js 24 to build and test the source.
 
 ```sh
 npm ci

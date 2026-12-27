@@ -15,6 +15,54 @@ async function setup(t) {
   return context;
 }
 
+test('a failed first open leaves the name available for a snapshot retry', async t => {
+  const context = await setup(t);
+  const page = await newPage(context);
+  const result = await page.evaluate(async () => {
+    const seed = await Postgres.open();
+    let load;
+    try {
+      await seed.exec('create table seed as select 42 as answer');
+      load = await seed.save();
+    } finally { await seed.close(); }
+    const name = 'idb://startup';
+    const code = await Postgres.open(name, { database: 'missing', load }).catch(e => e.code);
+    const db = await Postgres.open(name, { worker: true, load });
+    let early;
+    try {
+      early = await db.transaction(tx => tx.exec('delete from seed; commit')).catch(e => e.code);
+    } finally { await db.close(); }
+    const again = await Postgres.open(name);
+    try { return { code, early, rows: (await again.query('table seed')).rows }; }
+    finally { await again.close(); }
+  });
+  assert.deepEqual(result, { code: '3D000', early: '2D000', rows: [{ answer: 42 }] });
+});
+
+test('fatal errors and protocol termination release the browser lock before returning', async t => {
+  const context = await setup(t);
+  const page = await newPage(context);
+  for (const worker of [false, true]) {
+    const result = await page.evaluate(async worker => {
+      const name = 'idb://terminated';
+      const first = await Postgres.open(name, { worker });
+      try {
+        await first.exec('create table t as select 1 as n');
+        await first.exec('begin; update t set n = 2');
+        const code = await first.query('select pg_terminate_backend(pg_backend_pid())').catch(e => e.code);
+        const second = await Postgres.open(name, { worker });
+        try {
+          await second.protocol(Uint8Array.of(88, 0, 0, 0, 4));
+          const third = await Postgres.open(name);
+          try { return { code, closed: [first.closed, second.closed], rows: (await third.query('table t')).rows }; }
+          finally { await third.close(); }
+        } finally { await second.close(); }
+      } finally { await first.close(); await Postgres.delete(name); }
+    }, worker);
+    assert.deepEqual(result, { code: '57P01', closed: [true, true], rows: [{ n: 1 }] });
+  }
+});
+
 for (const mode of ['abort', 'throw']) {
   test(`a failed IndexedDB write stays rolled back after reopen (${mode})`, async t => {
     const context = await setup(t);

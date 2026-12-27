@@ -2,10 +2,11 @@
 import type { Engine } from './parts.ts';
 import type { Host } from '../runtime/host.ts';
 import { newProcessIn, newProcessTable } from '../runtime/shared.ts';
-import { startupError, type Backend, type SessionSettings } from '../client/client.ts';
+import { startupError, type Backend, type SaveOptions, type SessionSettings } from '../client/client.ts';
 import { MemoryFiles } from './memfiles.ts';
 import { compress, decompress, pack, unpack } from './pack.ts';
 import { asShutDown, reset } from './reset.ts';
+import { MAJOR } from '../initdb/core.ts';
 
 export type { Engine };
 /** Folders of a database that lives in memory. */
@@ -26,10 +27,11 @@ export class EngineBackend implements Backend {
     this.engine = engine; engine.boot(host); this.#session = new engine.Session(); this.#saved = saved; this.#limit = limit; const settings: Record<string, string> = {}; for (const [k, v] of Object.entries(o.settings ?? {})) settings[k] = typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v);
     this.greeting = this.#session.start({ dataDir, database: o.database ?? 'postgres', settings }); if (this.#session.ended !== null) throw startupError(this.greeting) ?? new Error(`the database could not be opened${lines.reason ? `: ${lines.reason}` : ''}`);
   }
-  async send(messages: Uint8Array): Promise<Uint8Array> {
+  get sessionEnded(): boolean { return this.#session.ended !== null; }
+  async send(messages: Uint8Array, scope?: string): Promise<Uint8Array> {
     if (this.#failed) throw new Error('the database is closed');
     try {
-      const out = this.#session.send(messages);
+      const out = this.#session.send(messages, scope);
       if (this.#session.ended === null) this.#session.tidy(this.#limit);
       const later = this.afterwards?.();
       if (later) await later;
@@ -39,7 +41,11 @@ export class EngineBackend implements Backend {
       throw error;
     }
   }
-  async save(): Promise<Uint8Array> { if (!this.#saved) throw new Error('save() works for databases in memory and in the browser; a data folder can be copied after close()'); return compress(this.#saved()); }
+  async save(compression: SaveOptions['compression'] = 'gzip'): Promise<Uint8Array> {
+    if (!this.#saved) throw new Error('save() works for databases in memory and in the browser; a data folder can be copied after close()');
+    const bytes = this.#saved();
+    return compression === 'none' ? bytes : compress(bytes);
+  }
   async close(): Promise<void> {
     try {
       if (this.#session.ended === null) this.#session.send(new Uint8Array([88, 0, 0, 0, 4]));
@@ -57,6 +63,11 @@ function snapshot(fs: MemoryFiles): Uint8Array { return pack(fs, '', (p) => TEMP
 
 /** Give a database that was just unpacked its own identity and an empty log. */
 export function renew(fs: MemoryFiles, random: (b: Uint8Array) => void, segmentSize: number): void {
+  const version = `${DATA}/PG_VERSION`;
+  if (fs.at(version)?.size !== MAJOR.length + 1 || new TextDecoder().decode(readFile(fs, version)) !== `${MAJOR}\n`) {
+    throw new Error(`the snapshot must contain PostgreSQL version ${MAJOR}`);
+  }
+  if (fs.at(CONTROL)?.size !== 8192) throw new Error('incomplete snapshot control file');
   const whole = readFile(fs, CONTROL), r = reset(whole.subarray(0, 312), segmentSize, random); whole.set(r.control); writeFile(fs, CONTROL, whole);
   for (const d of ['pg_wal', 'pg_wal/archive_status', 'pg_wal/summaries', 'pg_stat_tmp', 'pg_dynshmem', 'pg_notify', 'pg_subtrans']) if (!fs.at(`${DATA}/${d}`)) fs.mkdir(`${DATA}/${d}`, 0o700); writeFile(fs, `${DATA}/pg_wal/${r.segment}`, r.page, segmentSize);
 }
@@ -85,10 +96,14 @@ export async function openInMemory(a: Assets, o: MemoryOptions, store: FileStore
     if (old) await store!.load(fs);
     else { if (store) fs.track(); renew(fs, o.random, 1 << 20); }
     fs.quietly(() => unpack(fs, files));
-    if (store) { if (!fs.changes) fs.track(); await store.flush(fs, old ? undefined : pack); }
+    if (store && !fs.changes) fs.track();
     const lines = new Lines(o.onLog), host = embeddedHost(o.pid, o.procs, { ...o.system, fs, program: `${HOME}/bin/postgres`, random: o.random, print: (_fd, b) => lines.add(b) });
     const b = new EngineBackend(engine, host, DATA, { ...o, settings: { ...(store ? STORED : IN_MEMORY), ...o.settings } }, lines, () => snapshot(fs)); if (!store) return b;
-    b.afterwards = () => { const c = fs.changes!; return c.tree || c.blocks.size || c.gone.size ? store.flush(fs) : undefined; }; b.closed = () => store.close(); await b.afterwards(); return b;
+    // Publish the base and startup writes together, once the session is usable.
+    await store.flush(fs, old ? undefined : pack);
+    b.afterwards = () => { const c = fs.changes!; return c.tree || c.blocks.size || c.gone.size ? store.flush(fs) : undefined; };
+    b.closed = () => store.close();
+    return b;
   } catch (e) { store?.close(); throw e; }
 }
 /** Cuts what the server prints into lines. */

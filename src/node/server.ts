@@ -134,6 +134,8 @@ export class NodeServer {
     const { pid, slot } = newProcessIn(this.procs, 0, process.pid); this.first = pid; this.run(pid, { slot, args: options.args, segment: null, birth: null, channel: null }); this.refill(); this.tidying = setInterval(() => this.tidy(), LONG / 4).unref();
   }
   get pid(): number { return this.first; }
+  /** The postmaster changes into the active data directory before it listens. */
+  get dataDir(): string { return this.folder; }
   get listening(): boolean { return this.listeners.size > 0; }
   /** Send a signal to the first process of the server. */
   signal(sig: number): void { if (sig === os.constants.signals.SIGUSR1) this.orders(); this.signalTo(this.first, sig); }
