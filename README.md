@@ -15,7 +15,8 @@ npm install postgres-database
 ```
 
 Save `users.mjs` in the same directory and run `node users.mjs`. The example creates
-an in-memory table, inserts a JSON value, and prints `Ada`.
+an in-memory table, inserts two users in one statement, and prints `Ada`.
+The JSON containment operator `@>` selects the user with an admin tag.
 
 ## Embedded
 
@@ -32,7 +33,10 @@ try {
     );
     CREATE INDEX ON users USING gin (tags);
   `);
-  await db.query('INSERT INTO users (name, tags) VALUES ($1, $2)', ['Ada', { admin: true }]);
+  await db.query(
+    'INSERT INTO users (name, tags) VALUES ($1, $2), ($3, $4)',
+    ['Ada', { admin: true }, 'Ben', { admin: false }],
+  );
   const { rows } = await db.query('SELECT name FROM users WHERE tags @> $1', [{ admin: true }]);
   console.log(rows[0].name);
 } finally {
