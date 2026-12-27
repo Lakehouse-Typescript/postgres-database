@@ -24,16 +24,33 @@ const equal = (b: Uint8Array, w: Int32Array): boolean => { const v = new Int32Ar
 /** Put the files of a pack under a path. Their blocks are read from the pack until somebody writes them. */
 export function unpack(fs: MemoryFiles, bytes: Uint8Array): void {
   const v = new DataView(bytes.buffer, bytes.byteOffset); if (bytes.length < 8 || v.getUint32(0) !== MAGIC) throw new Error('these bytes are not a saved database'); const n = v.getUint32(4), start = Math.ceil((8 + n) / 8) * 8;
+  const available = (bytes.length - start) / BLOCK;
+  if (available < 0 || !Number.isInteger(available)) throw new Error('incomplete database snapshot');
   const list: Listed = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + n)));
   for (const [path, mode] of list.dirs) if (path !== '' && !fs.at(path)) { fs.mkdir(path, mode); fs.chmod(path, mode); }
   for (const [path, mode, size, blocks] of list.files) {
     const fd = fs.open(path, 0o102, mode); if (fd < 0) throw new Error(`could not create ${path}`); fs.close(fd); const f = fs.at(path)!; f.mode = 0o100000 | mode; f.size = size; f.shared = new Set();
-    let last = 0; for (const b of blocks) for (let i = b < 0 ? -b : 1; i > 0; i--) { last = b < 0 ? last + 1 : b; if (last !== 0) f.shared.add(f.blocks.length); f.blocks.push(last === 0 ? null : bytes.subarray(start + (last - 1) * BLOCK, start + last * BLOCK)); }
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error(`invalid snapshot size for ${path}`);
+    const expected = Math.ceil(size / BLOCK);
+    let last = 0;
+    for (const b of blocks) {
+      const count = b < 0 ? -b : 1;
+      const end = b < 0 ? last + count : b;
+      if (!Number.isSafeInteger(b) || end > available || f.blocks.length + count > expected) {
+        throw new Error(`invalid snapshot blocks for ${path}`);
+      }
+      for (let i = 0; i < count; i++) {
+        last = b < 0 ? last + 1 : b;
+        if (last !== 0) f.shared.add(f.blocks.length);
+        f.blocks.push(last === 0 ? null : bytes.subarray(start + (last - 1) * BLOCK, start + last * BLOCK));
+      }
+    }
+    if (f.blocks.length !== expected) throw new Error(`incomplete snapshot blocks for ${path}`);
   }
   for (const [path, target] of list.links) fs.symlink(target, path);
 }
 
 async function through(bytes: Uint8Array, by: CompressionStream | DecompressionStream): Promise<Uint8Array> { return new Uint8Array(await new Response(new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(by)).arrayBuffer()); }
 export const compress = (bytes: Uint8Array): Promise<Uint8Array> => through(bytes, new CompressionStream('gzip'));
-/** Gives back what it got when that is not compressed: some web servers send a .gz file unpacked. */
-export const decompress = async (bytes: Uint8Array): Promise<Uint8Array> => (bytes[0] === 0x1f && bytes[1] === 0x8b ? through(bytes, new DecompressionStream('gzip')) : bytes);
+/** Even an unpacked input needs private, aligned backing storage for shared pages. */
+export const decompress = async (bytes: Uint8Array): Promise<Uint8Array> => (bytes[0] === 0x1f && bytes[1] === 0x8b ? through(bytes, new DecompressionStream('gzip')) : new Uint8Array(bytes));

@@ -57,3 +57,25 @@ test('cancellation reflects the backend capability and checks before sending', a
     }
   }
 });
+
+test('a failed exchange releases the backend and stops queued work', async () => {
+  for (const send of [db => db.exec('commit'), db => db.protocol(new Uint8Array())]) {
+    const failure = new Error('storage transaction aborted');
+    let sends = 0, closes = 0;
+    const db = new Database({
+      greeting: new Uint8Array(),
+      send() { sends++; throw failure; },
+      async close() { closes++; },
+    });
+    const failed = send(db);
+    const queued = db.query('select 1');
+    await assert.rejects(failed, failure);
+    await assert.rejects(queued, /closed/);
+    assert.equal(db.closed, true);
+    assert.equal(closes, 1);
+    await assert.rejects(db.save(), /closed/);
+    await db.close();
+    assert.equal(sends, 1);
+    assert.equal(closes, 1);
+  }
+});

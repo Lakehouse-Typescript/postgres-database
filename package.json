@@ -65,13 +65,17 @@
     "prepack": "npm run build",
     "build": "node tools/build.ts",
     "check": "tsc -p .",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node --test test/integration/browser.test.mjs",
+    "test:recovery": "node --test test/integration/recovery.test.mjs",
+    "test:regress": "node test/integration/regress.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": ">=2",
     "@types/node": ">=22",
     "acorn": ">=8",
     "esbuild": ">=0.20",
+    "playwright-core": ">=1.45",
     "typescript": ">=5.9"
   }
 }

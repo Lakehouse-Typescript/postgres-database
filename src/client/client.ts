@@ -171,13 +171,23 @@ class Session {
     }
     return null;
   }
-  async #send(): Promise<Reader> { if (this.ended) throw new Error('the database is closed'); return new Reader(await this.#backend.send(this.#w.take())); }
+  #closing: Promise<void> | null = null;
+  async #exchange(messages: Uint8Array): Promise<Uint8Array> {
+    if (this.ended) throw new Error('the database is closed');
+    try { return await this.#backend.send(messages); }
+    catch (error) {
+      // SQL errors arrive as messages. A failed exchange leaves the session state unknown.
+      await this.close().catch(() => {});
+      throw error;
+    }
+  }
+  async #send(): Promise<Reader> { return new Reader(await this.#exchange(this.#w.take())); }
   /** Bytes in, bytes out, while still noticing what the answer says about the session. */
   async protocol(messages: Uint8Array): Promise<Uint8Array> {
     if (this.ended) throw new Error('the database is closed');
     // A worker transfers the buffer. Keep the caller's bytes usable and defer
     // closing our plans until the next ordinary request, outside this exchange.
-    const out = await this.#backend.send(new Uint8Array(messages)), r = new Reader(out);
+    const out = await this.#exchange(new Uint8Array(messages)), r = new Reader(out);
     this.#forget(); this.changed = true;
     while (r.next()) if ('ZSAE'.includes(r.kind)) this.#common(r);
     return out;
@@ -275,7 +285,7 @@ class Session {
     return typeof this.#backend.interrupt === 'function' && this.#backend.supportsInterrupt !== false;
   }
   interrupt(on: boolean): void { if (this.supportsInterrupt) this.#backend.interrupt?.(on); }
-  close(): Promise<void> { this.ended = true; return this.#backend.close(); }
+  close(): Promise<void> { this.ended = true; return this.#closing ??= this.#backend.close(); }
   save(): Promise<Uint8Array> { return this.#backend.save(); }
 }
 
@@ -289,8 +299,14 @@ export class Database extends Queryable {
 
   /** Wait for those who came first, then have the session alone. */
   #alone<T>(work: (s: Session) => Promise<T>): Promise<T> {
-    if (this.#closing) return Promise.reject(new Error('the database is closed')); clearTimeout(this.#timer);
-    const run = this.#last.then(async () => { try { return await work(this.#s); } finally { if (this.#tidy && this.#s.changed) this.#later(); } }); this.#last = run.catch(() => {}); return run;
+    if (this.closed) return Promise.reject(new Error('the database is closed')); clearTimeout(this.#timer);
+    const run = this.#last.then(async () => {
+      if (this.#s.ended) throw new Error('the database is closed');
+      try { return await work(this.#s); }
+      finally { if (!this.closed && this.#tidy && this.#s.changed) this.#later(); }
+    });
+    this.#last = run.catch(() => {});
+    return run;
   }
   #later(): void { clearTimeout(this.#timer); this.#timer = setTimeout(() => { if (!this.#closing) this.#last = this.#last.then(() => this.#clean()); }, IDLE); (this.#timer as any).unref?.(); }
   /** What autovacuum does on a server. */

@@ -52,10 +52,17 @@ import { Postgres } from 'postgres-database/browser';
 const db = await Postgres.open('idb://my-app', { worker: true });
 ```
 
-`idb://name` keeps the database in IndexedDB. Each write is stored as one
-transaction, so a closed tab leaves a complete database behind. `memory://` lasts
-as long as the page. With `worker: true` the database runs in a worker and the
-page stays responsive.
+`idb://name` keeps the database in IndexedDB. Use HTTPS or localhost with
+Web Locks so one tab or worker owns the database at a time. Call
+`await db.close()` to let another tab open it. `memory://` lasts as long as
+the page. With `worker: true` the database runs in a worker and the page
+stays responsive.
+
+Each flush stores the changed pages and their file metadata in one IndexedDB
+transaction. The default `strict` durability waits for the browser to confirm
+the write. If storage rejects a flush, the operation rejects, `db.closed`
+becomes true, and the lock is released. Open the same name again to recover
+the last durable state. Ordinary SQL errors follow PostgreSQL transaction rules.
 
 ### Queries
 
@@ -234,6 +241,9 @@ npm ci
 npm run build     # dist/: engine, commands, types and the ready-made data folder
 npm test
 ```
+
+For local browser tests, crash recovery in both directions with native PostgreSQL 19,
+and the upstream SQL regression schedule, see [Verifying persistence and compatibility](docs/verification.md).
 
 Build as a regular user when possible. When building as root, the template
 step runs `initdb` as UID/GID 65534 in a temporary directory. That user must

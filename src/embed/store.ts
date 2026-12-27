@@ -3,7 +3,7 @@
 // once, compressed; beside it are only the blocks that changed since. Every
 // flush is one transaction, so what is stored is always a state the database
 // was in.
-import { BLOCK, MemoryFiles, Node, type Changes } from './memfiles.ts';
+import { BLOCK, MemoryFiles, Node } from './memfiles.ts';
 import { SHARE, type FileStore } from './backend.ts';
 
 type Shared = true | number[];
@@ -11,10 +11,10 @@ interface Listed { path: string; mode: number; ino: number; size: number; mtime:
 interface Tree { version: 1; next: number; list: Listed[] }
 
 const request = <T>(r: IDBRequest<T>): Promise<T> => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-const finished = (t: IDBTransaction): Promise<void> => new Promise((ok, no) => { t.oncomplete = () => ok(); t.onabort = t.onerror = () => no(t.error ?? new Error('the browser could not store the database')); });
+const finished = (t: IDBTransaction): Promise<void> => new Promise((ok, no) => { t.oncomplete = () => ok(); t.onabort = () => no(t.error ?? new Error('the browser could not store the database')); });
 
 export class IndexedDbStore implements FileStore {
-  readonly #db: IDBDatabase; readonly #release: () => void; #initial = new Map<number, number>(); #failed: Changes | null = null; #durability: IDBTransactionDurability;
+  readonly #db: IDBDatabase; readonly #release: () => void; #initial = new Map<number, number>(); #durability: IDBTransactionDurability;
   private constructor(db: IDBDatabase, release: () => void, durability: IDBTransactionDurability) { this.#db = db; this.#release = release; this.#durability = durability; }
 
   static async open(name: string, durability: IDBTransactionDurability = 'strict'): Promise<IndexedDbStore> {
@@ -43,23 +43,44 @@ export class IndexedDbStore implements FileStore {
 
   /** Store what changed, all of it or nothing. */
   async flush(fs: MemoryFiles, pack?: Uint8Array): Promise<void> {
-    if (this.#failed) merge(fs.changes!, this.#failed); this.#failed = null; const c = fs.changes!; if (!pack && !c.tree && c.blocks.size === 0 && c.gone.size === 0) return; fs.track();
+    const c = fs.changes!;
+    if (!pack && !c.tree && c.blocks.size === 0 && c.gone.size === 0) return;
+    fs.track();
+    const t = this.#db.transaction(['about', 'blocks'], 'readwrite', { durability: this.#durability });
+    const over = finished(t);
     try {
-      const t = this.#db.transaction(['about', 'blocks'], 'readwrite', { durability: this.#durability }), blocks = t.objectStore('blocks'), about = t.objectStore('about'), over = finished(t);
-      if (pack) about.put(pack, 'pack'); for (const ino of c.gone) blocks.delete(IDBKeyRange.bound([ino, 0], [ino, Infinity]));
-      for (const [n, set] of c.blocks) for (const i of set) { const b = n.blocks[i]; if (b && !n.shared?.has(i)) blocks.put(b.length === b.buffer.byteLength ? b : b.slice(), [n.ino, i]); else if (!b) blocks.delete([n.ino, i]); }
-      const list: Listed[] = []; walk(fs.root, '', (path, n) => { list.push({ path, mode: n.mode, ino: n.ino, size: n.size, mtime: n.mtime, ...(n.target && { target: n.target }), ...(n.shared?.size && { shared: n.shared.size === this.#initial.get(n.ino) ? true : [...n.shared] }) }); }); about.put({ version: 1, next: fs.nextIno, list } satisfies Tree, 'tree'); await over;
-    } catch (e) { this.#failed = c; throw e; }
+      const blocks = t.objectStore('blocks'), about = t.objectStore('about');
+      if (pack) about.put(pack, 'pack');
+      for (const ino of c.gone) blocks.delete(IDBKeyRange.bound([ino, 0], [ino, Infinity]));
+      for (const [n, set] of c.blocks) for (const i of set) {
+        const b = n.blocks[i];
+        if (b && !n.shared?.has(i)) blocks.put(b.length === b.buffer.byteLength ? b : b.slice(), [n.ino, i]);
+        else if (!b) blocks.delete([n.ino, i]);
+      }
+      const list: Listed[] = [];
+      walk(fs.root, '', (path, n) => {
+        list.push({ path, mode: n.mode, ino: n.ino, size: n.size, mtime: n.mtime,
+          ...(n.target && { target: n.target }),
+          ...(n.shared?.size && { shared: n.shared.size === this.#initial.get(n.ino) ? true : [...n.shared] }) });
+      });
+      about.put({ version: 1, next: fs.nextIno, list } satisfies Tree, 'tree');
+    } catch (error) {
+      // A synchronous exception while queuing requests can leave earlier puts ready to commit.
+      try { t.abort(); } catch { /* already aborting */ }
+      await over.catch(() => {});
+      throw error;
+    }
+    await over;
   }
   close(): void { this.#db.close(); this.#release(); }
 }
 
 /** Parents come before what is in them. The files that belong to the package are not looked at. */
 function walk(n: Node, path: string, f: (path: string, n: Node) => void): void { if (path === SHARE) return; f(path, n); if (n.names) for (const [name, x] of n.names) walk(x, `${path}/${name}`, f); }
-function merge(to: Changes, from: Changes): void { to.tree ||= from.tree; for (const g of from.gone) to.gone.add(g); for (const [n, s] of from.blocks) { if (n.links === 0) continue; const t = to.blocks.get(n); if (t) for (const i of s) t.add(i); else to.blocks.set(n, s); } }
 
 /** One page at a time can have a database open. */
 async function lock(name: string): Promise<() => void> {
-  if (!globalThis.navigator?.locks) return () => {}; let release!: () => void; const held = new Promise<void>((ok) => { release = ok; });
+  if (!globalThis.navigator?.locks) throw new Error('Persistent databases require Web Locks. Use a secure context or memory://');
+  let release!: () => void; const held = new Promise<void>((ok) => { release = ok; });
   await new Promise<void>((ok, no) => { navigator.locks.request(name, { ifAvailable: true }, (l) => { if (!l) { no(new Error('the database is already open, here or in another tab')); return; } ok(); return held; }).catch(no); }); return release;
 }

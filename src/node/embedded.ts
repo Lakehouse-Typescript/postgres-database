@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Backend } from '../client/client.ts';
 import { DATA, EngineBackend, Lines, embeddedHost, openInMemory, renew, type Assets, type Engine, type MemoryOptions } from '../embed/backend.ts';
-import { MemoryFiles, type Node } from '../embed/memfiles.ts';
+import { BLOCK, MemoryFiles, type Node } from '../embed/memfiles.ts';
 import { decompress, unpack } from '../embed/pack.ts';
 import type { FileStat } from '../runtime/host.ts';
 import { NodeFiles, lockedHere } from './files.ts';
@@ -53,7 +53,23 @@ export async function fillFolder(a: Assets, dir: string, load?: Uint8Array, o: {
   const mem = new MemoryFiles(); unpack(mem, await decompress(load ?? (await a.template()))); renew(mem, random, (o.segmentMb ?? 16) << 20); const block = new Uint8Array(1 << 20);
   const write = (n: Node, to: string): void => {
     if (n.names) { if (to !== dir && !fs.existsSync(to)) fs.mkdirSync(to, { recursive: true, mode: o.dirMode ?? 0o700 }); for (const [name, x] of n.names) write(x, path.join(to, name)); return; } if (n.target) { fs.symlinkSync(n.target, to); return; }
-    const fd = fs.openSync(to, 'wx', o.fileMode ?? 0o600); try { for (let at = 0; at < n.size; ) { let k = 0; for (; k < block.length && at + k < n.size; k += 8192) { const b = n.blocks[(at + k) / 8192]; if (b) block.set(b, k); else block.fill(0, k, k + 8192); } k = Math.min(k, n.size - at); fs.writeSync(fd, block, 0, k); at += k; } } finally { fs.closeSync(fd); }
+    const fd = fs.openSync(to, 'wx', o.fileMode ?? 0o600);
+    try {
+      for (let at = 0; at < n.size;) {
+        const k = Math.min(block.length, n.size - at);
+        for (let i = 0; i < k; i += BLOCK) {
+          const b = n.blocks[(at + i) / BLOCK];
+          if (b) block.set(b, i);
+          else block.fill(0, i, i + BLOCK);
+        }
+        for (let offset = 0; offset < k;) {
+          const written = fs.writeSync(fd, block, offset, k - offset);
+          if (written === 0) throw new Error(`could not finish writing ${to}`);
+          offset += written;
+        }
+        at += k;
+      }
+    } finally { fs.closeSync(fd); }
   };
   fs.mkdirSync(dir, { recursive: true, mode: o.dirMode ?? 0o700 }); fs.chmodSync(dir, o.dirMode ?? 0o700); const top = mem.at(DATA)!, version = top.names!.get('PG_VERSION')!; top.names!.delete('PG_VERSION');
   write(top, dir); for (const [name, text] of Object.entries(o.replace ?? {})) fs.writeFileSync(path.join(dir, name), text, { mode: o.fileMode ?? 0o600 }); write(version, path.join(dir, 'PG_VERSION'));

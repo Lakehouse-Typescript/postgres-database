@@ -19,19 +19,33 @@ const CHECKPOINT_AFTER = 16 << 20;
 
 export class EngineBackend implements Backend {
   readonly greeting: Uint8Array; readonly engine: Engine; readonly #session: InstanceType<Engine['Session']>; readonly #saved: (() => Uint8Array) | null; readonly #limit: number;
+  #failed = false;
   /** Called after messages were answered, and after the end. */
   afterwards: (() => void | Promise<void>) | null = null; closed: (() => void | Promise<void>) | null = null;
   constructor(engine: Engine, host: Host, dataDir: string, o: SessionSettings, lines: Lines, saved: (() => Uint8Array) | null = null, limit = CHECKPOINT_AFTER) {
     this.engine = engine; engine.boot(host); this.#session = new engine.Session(); this.#saved = saved; this.#limit = limit; const settings: Record<string, string> = {}; for (const [k, v] of Object.entries(o.settings ?? {})) settings[k] = typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v);
     this.greeting = this.#session.start({ dataDir, database: o.database ?? 'postgres', settings }); if (this.#session.ended !== null) throw startupError(this.greeting) ?? new Error(`the database could not be opened${lines.reason ? `: ${lines.reason}` : ''}`);
   }
-  send(messages: Uint8Array): Uint8Array | Promise<Uint8Array> {
-    const out = this.#session.send(messages); if (this.#session.ended === null) this.#session.tidy(this.#limit); const later = this.afterwards?.(); return later ? later.then(() => out) : out;
+  async send(messages: Uint8Array): Promise<Uint8Array> {
+    if (this.#failed) throw new Error('the database is closed');
+    try {
+      const out = this.#session.send(messages);
+      if (this.#session.ended === null) this.#session.tidy(this.#limit);
+      const later = this.afterwards?.();
+      if (later) await later;
+      return out;
+    } catch (error) {
+      this.#failed = true;
+      throw error;
+    }
   }
   async save(): Promise<Uint8Array> { if (!this.#saved) throw new Error('save() works for databases in memory and in the browser; a data folder can be copied after close()'); return compress(this.#saved()); }
   async close(): Promise<void> {
-    if (this.#session.ended === null) this.#session.send(new Uint8Array([88, 0, 0, 0, 4]));
-    try { await this.afterwards?.(); } finally { await this.closed?.(); }
+    try {
+      if (this.#session.ended === null) this.#session.send(new Uint8Array([88, 0, 0, 0, 4]));
+      // Shutdown writes a checkpoint. Persisting it would revive a rejected commit.
+      if (!this.#failed) await this.afterwards?.();
+    } finally { await this.closed?.(); }
   }
 }
 
