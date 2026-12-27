@@ -37,8 +37,10 @@ try {
     'INSERT INTO users (name, tags) VALUES ($1, $2), ($3, $4)',
     ['Ada', { admin: true }, 'Ben', { admin: false }],
   );
-  const { rows } = await db.query('SELECT name FROM users WHERE tags @> $1', [{ admin: true }]);
-  console.log(rows[0].name);
+  const byTag = 'SELECT name FROM users WHERE tags @> $1 ORDER BY id';
+  const admins = await db.query(byTag, [{ admin: true }]);
+  const members = await db.query(byTag, [{ admin: false }]);
+  console.log(admins.rows[0].name, members.rows[0].name); // Ada Ben
 } finally {
   await db.close();
 }
