@@ -43,6 +43,14 @@
       "types": "./dist/types/index.d.ts",
       "default": "./dist/index.mjs"
     },
+    "./errors": {
+      "browser": {
+        "types": "./dist/types/errors.d.ts",
+        "default": "./dist/errors-browser.mjs"
+      },
+      "types": "./dist/types/errors.d.ts",
+      "default": "./dist/errors.mjs"
+    },
     "./browser": {
       "types": "./dist/types/browser.d.ts",
       "default": "./dist/browser.mjs"

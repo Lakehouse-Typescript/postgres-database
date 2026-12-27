@@ -91,4 +91,11 @@ try {
   if (wanted.length > 20) throw new Error(`the public types reach into ${wanted.length} files`);
 } finally { fs.rmSync(all, { recursive: true, force: true }); }
 
+// Re-export each bundle's own class so instanceof works across entry points.
+const errorExports = 'export { DatabaseError, isDatabaseError }';
+for (const [file, entry] of [['errors', 'index'], ['errors-browser', 'browser']]) {
+  fs.writeFileSync(path.join(dist, `${file}.mjs`), `${errorExports} from './${entry}.mjs';\n`);
+}
+fs.writeFileSync(path.join(types, 'errors.d.ts'), `${errorExports} from './client/index.js';\n`);
+
 for (const f of fs.readdirSync(dist)) if (!fs.statSync(path.join(dist, f)).isDirectory()) console.log(`${(fs.statSync(path.join(dist, f)).size / 1024).toFixed(0).padStart(7)} kB  ${f}`);

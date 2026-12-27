@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseError, isDatabaseError } from 'postgres-database';
+import * as errors from 'postgres-database/errors';
 
 test('DatabaseError matches by class and code', () => {
+  assert.equal(errors.DatabaseError, DatabaseError);
+  assert.equal(errors.isDatabaseError, isDatabaseError);
   const error = new DatabaseError({ C: '23505', M: 'Duplicate key', S: 'ERROR' });
   assert.equal(isDatabaseError(error, 'other'), false);
   assert.equal(isDatabaseError(error, 'other', '23505'), true);
