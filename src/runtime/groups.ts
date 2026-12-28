@@ -1,7 +1,48 @@
 // The hash table of groups: simplehash.h with the slots taken apart. The hash
 // values lie next to each other, and a slot gets its entry with its first group.
 // Groups have the same places as in C, so they also come out in the same order.
-import type { TupleHashEntryData } from '../include/nodes/execnodes.ts';
+import { lookup_hash_entries, select_current_set } from '../backend/executor/nodeAgg.ts';
+import type { AggStatePerGroupData } from '../include/executor/nodeAgg.ts';
+import { slot_getsomeattrs } from '../include/executor/tuptable.inline.ts';
+import type { AggState, TupleHashEntryData } from '../include/nodes/execnodes.ts';
+
+// Built-in equality and hash function OIDs for keys stored as integers.
+// Other operators can require collation, coercion or a user-defined function.
+const HASH_BY_EQUALITY = new Map([
+  [63, 449], [65, 450], [467, 949], // int2, int4, int8
+  [60, 6417], [1086, 6415], // bool, date
+  [2052, 2039], [1152, 6425], // timestamp, timestamptz
+]);
+
+/** Cache aggregate states for repeated keys during one hash table fill.
+ * The executor still creates every group and determines the iteration order. */
+export function groupLookup(state: AggState): () => void {
+  const fallback = () => lookup_hash_entries(state);
+  const h = state.perhash;
+  if (state.num_hashes !== 1 || h.numCols !== 1) return fallback;
+  if (HASH_BY_EQUALITY.get(h.eqfuncoids[0]) !== h.hashfunctions.fn_oid) return fallback;
+
+  const table = h.hashtable.hashtab, column = h.hashGrpColIdxInput[0] - 1;
+  // At most one cached group per KiB of hash memory, even with a bad estimate.
+  const limit = Math.min(1024, Math.floor(state.hash_mem_limit / 1024));
+  const groups = new Map<number | bigint | null, AggStatePerGroupData | null>();
+  return () => {
+    // The executor checks for growth even on hits. Spilled rows may have no group.
+    if (state.hash_spill_mode || table.members > limit || table.members >= table.grow_threshold) return fallback();
+    const slot = state.tmpcontext.ecxt_outertuple;
+    slot_getsomeattrs(slot, h.largestGrpColIdx);
+    const key = slot.tts_isnull[column] ? null : slot.tts_values[column];
+    const group = groups.get(key);
+    // DISTINCT has no transition state, so null is a valid hit.
+    if (group !== undefined) {
+      select_current_set(state, 0, true);
+      state.hash_pergroup[0] = group;
+    } else {
+      fallback();
+      if (!state.hash_spill_mode && groups.size < limit) groups.set(key, state.hash_pergroup[0]);
+    }
+  };
+}
 
 /** A table grows early when an entry ends up this far from its place, or so many have to move for it. */
 export const MAX_DISTANCE = 25, MAX_MOVE = 150;

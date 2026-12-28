@@ -125,6 +125,45 @@ test('a thread', async (t) => {
   let ticks = 0; const timer = setInterval(() => ticks++, 5); await db.query('select count(*) from generate_series(1, 300000)'); clearInterval(timer); assert.ok(ticks > 3); await assert.rejects(Postgres.open('memory://', { worker: true, database: 'nope' }), { code: '3D000' });
 });
 
+test('hash groups keep nulls, exact keys and separate aggregate states', async (t) => {
+  const db = await open(t);
+  await db.exec(`create table t as select i, case when i % 9 <> 0 then i % 7 - 3 end as k
+    from generate_series(1, 6000) i; analyze t`);
+  const queries = [
+    'select k, count(*), sum(i), max(i) filter (where i % 2 = 0) from t group by k order by k',
+    'select k::smallint, sum(i) from t group by 1 order by 1',
+    'select 9007199254740996 + k, sum(i) from t group by 1 order by 1',
+    'select distinct k from t order by k',
+    'select k >= 0, sum(i) from t group by 1 order by 1',
+    "select date '2026-01-01' + k, sum(i) from t group by 1 order by 1",
+    "select timestamp '2000-01-01' + k * interval '1 microsecond', sum(i) from t group by 1 order by 1",
+    "select timestamptz '2026-01-01 00:00Z' + k * interval '1 hour', sum(i) from t group by 1 order by 1",
+    // The same plan rescans the inner aggregate with a different input each time.
+    `select n, (select max(s) from (select k, sum(i) s from t where i <= n group by k) g)
+       from (values (2000), (6000), (3000)) v(n) order by n`,
+  ];
+  for (const sql of queries) {
+    const plan = await db.query('explain (costs off) ' + sql, [], { array: true });
+    assert.match(plan.rows.flat().join('\n'), /HashAggregate/);
+    const hashed = await db.query(sql);
+    await db.exec('set enable_hashagg = off');
+    const sorted = await db.query(sql);
+    assert.deepEqual(hashed.rows, sorted.rows);
+    await db.exec('reset enable_hashagg');
+  }
+});
+
+test('integer hash groups preserve counts when the table grows and spills', async (t) => {
+  const db = await open(t);
+  await db.exec(`set work_mem = '64kB'; set hash_mem_multiplier = 1; set enable_sort = off;
+    create table t as select i from generate_series(1, 6000) i; analyze t`);
+  const sql = `select count(*) groups, min(n), max(n), sum(s)::bigint total from
+    (select i % 2000, count(*) n, sum(i) s from t group by 1) g`;
+  const plan = await db.query('explain (analyze, costs off, timing off) ' + sql, [], { array: true });
+  assert.match(plan.rows.flat().join('\n'), /Disk Usage:/);
+  assert.deepEqual((await db.query(sql)).rows, [{ groups: 2000, min: 3, max: 3, total: 18003000 }]);
+});
+
 test('compiled integer membership preserves SQL nulls and exact bigint keys', async (t) => {
   const db = await open(t);
   await db.exec(`create table t as select i, nullif(i % 16, 0) as x,

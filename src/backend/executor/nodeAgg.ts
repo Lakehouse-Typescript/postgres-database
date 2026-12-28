@@ -307,6 +307,7 @@ import { TUPLESORT_NONE } from '../../include/utils/tuplesort.ts';
 import { $, Arr, Datum, Layout, Ptr, Struct, alignDown, allocObjs, allocOf, elemAt, fillAs, makeNode, memcpy, memset, newArray, numbers, samePtr, scalarBox, subArr, toInt16, typed, word } from '../../runtime/c.ts';
 import { DatumGetBool, DatumGetPointer, ObjectIdGetDatum, callInfo } from '../../runtime/datum.ts';
 import { elog, ereport } from '../../runtime/error.ts';
+import { groupLookup } from '../../runtime/groups.ts';
 import { AllocSetContextCreateInternal, BumpContextCreate, MemoryContextMemAllocated, pfree } from '../../runtime/memory.ts';
 import { CHECK_FOR_INTERRUPTS } from '../../runtime/process.ts';
 import { hash_bytes_uint32 } from '../../runtime/sums.ts';
@@ -1993,6 +1994,7 @@ export function agg_retrieve_direct(aggstate: AggState): TupleTableSlot {
 
 /** ExecAgg for hashed case: read input and build hash table */
 export function agg_fill_hash_table(aggstate: AggState): void {
+  const lookup = groupLookup(aggstate);
   let outerslot: TupleTableSlot = null;
   const tmpcontext: ExprContext = aggstate.tmpcontext;
   // Process each outer-plan tuple, and then fetch the next one, until we
@@ -2005,7 +2007,7 @@ export function agg_fill_hash_table(aggstate: AggState): void {
     // set up for lookup_hash_entries and advance_aggregates
     tmpcontext.ecxt_outertuple = outerslot;
     // Find or build hashtable entries
-    lookup_hash_entries(aggstate);
+    lookup();
     // Advance the aggregates (or combine functions)
     advance_aggregates(aggstate);
     // Reset per-input-tuple context after each tuple, but note that the

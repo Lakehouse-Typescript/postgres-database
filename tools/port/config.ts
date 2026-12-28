@@ -417,6 +417,8 @@ export const PATCHES: { mod: string; from: string; to: string; use?: (string | [
   // the hash table of groups, see src/runtime/groups.ts
   { mod: 'src/include/lib/generated_types', from: '  data: TupleHashEntryData = null;', to: '  data: GroupTable = null;', use: ['GroupTable'] },
   { mod: 'src/backend/executor/execGrouping', from: '  tb.data = allocObjs(TupleHashEntryData, Number(size));\n', to: '  tb.data = new GroupTable(Number(size));\n', use: ['GroupTable'] },
+  { mod: 'src/backend/executor/nodeAgg', from: 'export function agg_fill_hash_table(aggstate: AggState): void {\n', to: 'export function agg_fill_hash_table(aggstate: AggState): void {\n  const lookup = groupLookup(aggstate);\n', use: ['groupLookup'] },
+  { mod: 'src/backend/executor/nodeAgg', from: '\n    lookup_hash_entries(aggstate);\n', to: '\n    lookup();\n' },
   // lengths and hash values in temporary files
   ...([['utils/sort/tuplesort', 'len'], ['utils/sort/tuplesortvariants', 'tuplen', 'writtenlen'], ['utils/sort/tuplestore', 'len', 'tuplen'], ['executor/nodeAgg', 'hash', 't_len']] as string[][]).flatMap(([mod, ...names]) => [
     { mod: `src/backend/${mod}`, from: 'scalarBox("u32", ', to: 'word(', use: ['word'] }, ...names.map((n) => ({ mod: `src/backend/${mod}`, from: `typed(${n}, "u32")`, to: n }))]),
