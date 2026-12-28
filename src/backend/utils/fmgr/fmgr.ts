@@ -16,6 +16,9 @@ import { makeConst } from '../../nodes/makefuncs.ts';
 import { exprType } from '../../nodes/nodeFuncs.ts';
 import { ItemPointerEquals } from '../../storage/page/itemptr.ts';
 import { pgstat_end_function_usage, pgstat_init_function_usage } from '../activity/pgstat_function.ts';
+import { int4in } from '../adt/int.ts';
+import { int8in } from '../adt/int8.ts';
+import { pg_strtoint32_safe, pg_strtoint64_safe } from '../adt/numutils.ts';
 import { text_to_cstring } from '../adt/varlena.ts';
 import { get_base_element_type } from '../cache/lsyscache.ts';
 import { ReleaseSysCache, SearchSysCache1, SysCacheGetAttr, SysCacheGetAttrNotNull } from '../cache/syscache.ts';
@@ -53,7 +56,7 @@ import { GUC_ACTION_SAVE, PGC_SUSET, PGC_S_SESSION, PGC_USERSET } from '../../..
 import { HASHCTL, HASH_BLOBS, HASH_ELEM, HASH_ENTER, HASH_FIND } from '../../../include/utils/hsearch.ts';
 import { MemoryContextSwitchTo } from '../../../include/utils/palloc.inline.ts';
 import { $, Arr, Datum, Layout, Ptr, Struct, bare, elemAt, fieldBox, firstOf, memcpy, memset, scalarBox, setPlain, sizeof, typed } from '../../../runtime/c.ts';
-import { CStringGetDatum, DatumGetCString, DatumGetPointer, Int32GetDatum, ObjectIdGetDatum, VARATT_IS_COMPRESSED, VARATT_IS_EXTENDED, VARATT_IS_EXTERNAL, VARSIZE, callInfo, giveInfo1, giveInfo2, lendInfo1, lendInfo2 } from '../../../runtime/datum.ts';
+import { CStringGetDatum, DatumGetCString, DatumGetPointer, Int32GetDatum, Int64GetDatum, ObjectIdGetDatum, VARATT_IS_COMPRESSED, VARATT_IS_EXTENDED, VARATT_IS_EXTERNAL, VARSIZE, callInfo, giveInfo1, giveInfo2, lendInfo1, lendInfo2 } from '../../../runtime/datum.ts';
 import { catchError, elog, ereport, rethrow, tryEnd, tryStart } from '../../../runtime/error.ts';
 import { hash_create, hash_search } from '../../../runtime/hash.ts';
 import { strcmp } from '../../../runtime/libc.ts';
@@ -1372,6 +1375,17 @@ export function InputFunctionCall(flinfo: FmgrInfo, str: Ptr, typioparam: Oid, t
  * InputFunctionCall; the result will always be true if control returns.
  */
 export function InputFunctionCallSafe(flinfo: FmgrInfo, str: Ptr, typioparam: Oid, typmod: number, escontext: Node, result: Arr<Datum>): boolean {
+  // The built-in integer input functions use only the string and error context.
+  if (str !== null && escontext === null) {
+    if (flinfo.fn_addr === int4in) {
+      result[0] = Int32GetDatum(pg_strtoint32_safe(str, null));
+      return true;
+    }
+    if (flinfo.fn_addr === int8in) {
+      result[0] = Int64GetDatum(pg_strtoint64_safe(str, null));
+      return true;
+    }
+  }
   const fcinfo: FunctionCallInfoBaseData = callInfo(3);
   if (str === null && flinfo.fn_strict) {
     result[0] = 0; // just return null result

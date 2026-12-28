@@ -109,7 +109,16 @@ export function hash_search_with_hash_value(h: HTAB, key: any, hash: number, act
     case REMOVE: if (e === null) return null; if (prev === null) h.buckets[b] = e.link; else prev.link = e.link; h.count--; return e.entry;
     default: {
       if (e !== null) return e.entry; if (h.frozen) throw elog(21)!('cannot insert into frozen hashtable "%s"', h.tabname);
-      const kept = keep(h, key); const n = new Elem(hash, kept); n.entry = newEntry(h, key, kept); if (prev === null) h.buckets[b] = n; else prev.link = n; h.count++; return n.entry;
+      const n = new Elem(hash, null);
+      if (h.mode === BYTES && h.keyIsFirst && !h.$class.alloc && key instanceof Ptr) {
+        // Like dynahash, keep the key in the entry's own leading bytes. The caller may reuse its buffer.
+        n.entry = newEntry(h, key, key);
+        n.key = n.entry[h.firstField];
+      } else {
+        n.key = keep(h, key);
+        n.entry = newEntry(h, key, n.key);
+      }
+      if (prev === null) h.buckets[b] = n; else prev.link = n; h.count++; return n.entry;
     }
   }
 }

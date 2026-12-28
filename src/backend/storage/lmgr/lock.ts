@@ -378,7 +378,6 @@ export function LockHeldByMe(locktag: LOCKTAG, lockmode: LOCKMODE, orstronger: b
   let locallock: LOCALLOCK = null;
   const localtag = LOCALLOCKTAG.alloc();
   // See if there is a LOCALLOCK entry for this lock and lockmode
-  memset(localtag, 0, sizeof(LOCALLOCKTAG)); // must clear padding
   setPlain(localtag, locktag, 16);
   localtag.mode = lockmode;
   locallock = hash_search(LockMethodLocalHash, localtag, HASH_FIND, null);
@@ -442,7 +441,6 @@ export function LockHasWaiters(locktag: LOCKTAG, lockmode: LOCKMODE, sessionLock
   }
   const localtag = LOCALLOCKTAG.alloc();
   // Find the LOCALLOCK entry for this lock and lockmode
-  memset(localtag, 0, sizeof(LOCALLOCKTAG)); // must clear padding
   setPlain(localtag, locktag, 16);
   localtag.mode = lockmode;
   locallock = hash_search(LockMethodLocalHash, localtag, HASH_FIND, null);
@@ -552,7 +550,6 @@ export function LockAcquireExtended(locktag: LOCKTAG, lockmode: LOCKMODE, sessio
   }
   const localtag = LOCALLOCKTAG.alloc();
   // Find or create a LOCALLOCK entry for this lock and lockmode
-  memset(localtag, 0, sizeof(LOCALLOCKTAG)); // must clear padding
   setPlain(localtag, locktag, 16);
   localtag.mode = lockmode;
   locallock = hash_search(LockMethodLocalHash, localtag, HASH_ENTER, found);
@@ -1358,7 +1355,6 @@ export function LockRelease(locktag: LOCKTAG, lockmode: LOCKMODE, sessionLock: b
   }
   const localtag = LOCALLOCKTAG.alloc();
   // Find the LOCALLOCK entry for this lock and lockmode
-  memset(localtag, 0, sizeof(LOCALLOCKTAG)); // must clear padding
   setPlain(localtag, locktag, 16);
   localtag.mode = lockmode;
   locallock = hash_search(LockMethodLocalHash, localtag, HASH_FIND, null);

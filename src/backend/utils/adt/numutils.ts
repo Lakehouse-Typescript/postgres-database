@@ -502,6 +502,23 @@ export function pg_strtoint64(s: Ptr): bigint {
 }
 
 export function pg_strtoint64_safe(s: Ptr, escontext: Node): bigint {
+  // Read up to 19 decimal digits as two exact numbers. Leave other syntax and range errors to the full parser.
+  const bytes = s.$m.u8, minus = bytes[s.$o] === 45, start = s.$o + (minus ? 1 : 0);
+  let pos = start, leading = 0, trailing = 0;
+  while (pos < start + 10 && bytes[pos] >= 48 && bytes[pos] <= 57) {
+    leading = leading * 10 + (bytes[pos++] - 48);
+  }
+  while (pos < start + 19 && bytes[pos] >= 48 && bytes[pos] <= 57) {
+    trailing = trailing * 10 + (bytes[pos++] - 48);
+  }
+  if (pos > start && bytes[pos] === 0) {
+    const digits = pos - start;
+    const magnitude = digits <= 10 ? BigInt(leading) : BigInt(leading) * BigInt(10 ** (digits - 10)) + BigInt(trailing);
+    const value = minus ? -magnitude : magnitude;
+    if (value >= -9223372036854775808n && value <= 9223372036854775807n) {
+      return value;
+    }
+  }
   let ptr$: Mem = null, ptr = 0;
   let firstdigit: Ptr = null;
   let tmp: bigint = 0n;

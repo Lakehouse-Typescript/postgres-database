@@ -232,6 +232,38 @@ const JSON_ = 'src/backend/utils/adt/json';
 const HASH = 'src/backend/executor/nodeHash';
 export const FAST: { mod: string; fn: string; body?: string; first?: string; use?: (string | [string, string])[] }[] = [
   ...numeric(), ...clock,
+  { mod: 'src/backend/utils/adt/numutils', fn: 'pg_strtoint64_safe', first: `
+  // Read up to 19 decimal digits as two exact numbers. Leave other syntax and range errors to the full parser.
+  const bytes = s.$m.u8, minus = bytes[s.$o] === 45, start = s.$o + (minus ? 1 : 0);
+  let pos = start, leading = 0, trailing = 0;
+  while (pos < start + 10 && bytes[pos] >= 48 && bytes[pos] <= 57) {
+    leading = leading * 10 + (bytes[pos++] - 48);
+  }
+  while (pos < start + 19 && bytes[pos] >= 48 && bytes[pos] <= 57) {
+    trailing = trailing * 10 + (bytes[pos++] - 48);
+  }
+  if (pos > start && bytes[pos] === 0) {
+    const digits = pos - start;
+    const magnitude = digits <= 10 ? BigInt(leading) : BigInt(leading) * BigInt(10 ** (digits - 10)) + BigInt(trailing);
+    const value = minus ? -magnitude : magnitude;
+    if (value >= -9223372036854775808n && value <= 9223372036854775807n) {
+      return value;
+    }
+  }
+` },
+  { mod: 'src/backend/utils/fmgr/fmgr', fn: 'InputFunctionCallSafe', use: ['Int64GetDatum', ...from('src/backend/utils/adt/int', 'int4in'), ...from('src/backend/utils/adt/int8', 'int8in'), ...from('src/backend/utils/adt/numutils', 'pg_strtoint32_safe', 'pg_strtoint64_safe')], first: `
+  // The built-in integer input functions use only the string and error context.
+  if (str !== null && escontext === null) {
+    if (flinfo.fn_addr === int4in) {
+      result[0] = Int32GetDatum(pg_strtoint32_safe(str, null));
+      return true;
+    }
+    if (flinfo.fn_addr === int8in) {
+      result[0] = Int64GetDatum(pg_strtoint64_safe(str, null));
+      return true;
+    }
+  }
+` },
   { mod: 'src/backend/utils/fmgr/fmgr', fn: 'FunctionCall1Coll', use: ['lendInfo1', 'giveInfo1'], body: `
   const fcinfo = lendInfo1(), a = fcinfo.args[0];
   fcinfo.flinfo = flinfo;
@@ -518,8 +550,9 @@ export const FAST: { mod: string; fn: string; body?: string; first?: string; use
     return 1;
   }
   const at = base + (m.getU32(base + {{PageHeaderData.pd_linp}} - 4 + offnum * 4) & 0x7fff), info = m.getU16(at + 6);
-  const itup = new IndexTupleData(m, at), itupdesc: TupleDescData = rel.rd_att;
-  const ntupatts = (info & INDEX_ALT_TID_MASK) === 0 || !BTreeTupleIsPivot(itup) ? rel.rd_index.indnatts : ItemPointerGetOffsetNumberNoCheck(itup) & 0xfff;
+  // Most leaf comparisons finish on the first column, before we need a tuple view.
+  const alt = (info & INDEX_ALT_TID_MASK) !== 0 ? new IndexTupleData(m, at) : null;
+  const ntupatts = alt !== null && BTreeTupleIsPivot(alt) ? ItemPointerGetOffsetNumberNoCheck(alt) & 0xfff : rel.rd_index.indnatts;
   const ncmpkey = ntupatts < key.keysz ? ntupatts : key.keysz;
   let scankey: ScanKeyData = firstOf(key.scankeys), i = 1;
   // The first column of the usual types, when the tuple has no nulls and its data starts right after the header.
@@ -530,13 +563,8 @@ export const FAST: { mod: string; fn: string; body?: string; first?: string; use
       const x = m.getI32(at + 8), y = DatumGetInt32(b);
       result = x > y ? 1 : x === y ? 0 : -1;
     } else if (cmp === btint8cmp || cmp === timestamp_cmp) {
-      const hi = m.getI32(at + 12), y = DatumGetInt64(b), top = Number(y >> 32n);
-      if (hi !== top) {
-        result = hi > top ? 1 : -1;
-      } else {
-        const x = m.getI64(at + 8);
-        result = x > y ? 1 : x === y ? 0 : -1;
-      }
+      const x = m.getI64(at + 8), y = DatumGetInt64(b);
+      result = x > y ? 1 : x === y ? 0 : -1;
     } else if (cmp === btoidcmp) {
       const x = m.getU32(at + 8), y = DatumGetObjectId(b);
       result = x > y ? 1 : x === y ? 0 : -1;
@@ -549,6 +577,7 @@ export const FAST: { mod: string; fn: string; body?: string; first?: string; use
       i = 2;
     }
   }
+  const itup = alt ?? new IndexTupleData(m, at), itupdesc: TupleDescData = rel.rd_att;
   const isNull = [false];
   for (; i <= ncmpkey; i++) {
     const datum = index_getattr(itup, scankey.sk_attno, itupdesc, isNull);

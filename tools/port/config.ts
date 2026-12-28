@@ -310,6 +310,10 @@ const STORE = 'src/backend/utils/sort/tuplestore';
 const RECORDS = 'src/backend/utils/adt/expandedrecord';
 const JSONB = 'src/backend/utils/adt/jsonb_util';
 export const PATCHES: { mod: string; from: string; to: string; use?: (string | [string, string])[] }[] = [
+  // The COPY scanners only use the field's end offset. Keep it as a number while scanning each byte.
+  { mod: 'src/backend/commands/copyfromparse', from: 'let end_ptr: Ptr = null;', to: 'let endOffset = 0;' },
+  { mod: 'src/backend/commands/copyfromparse', from: 'end_ptr = ptrTo(cur_ptr$, cur_ptr);', to: 'endOffset = cur_ptr;' },
+  { mod: 'src/backend/commands/copyfromparse', from: 'input_len = end_ptr.$o - start_ptr.$o', to: 'input_len = endOffset - start_ptr.$o' },
   // TS narrows mutable fields across calls that advance the scanner or change errno.
   { mod: 'src/backend/regex/regcomp', from: 'switch (v.nexttype)', to: 'switch (v.nexttype as number)' },
   { mod: 'src/backend/regex/regcomp', from: 'v.nexttype === 44', to: '(v.nexttype as number) === 44' },
@@ -401,12 +405,23 @@ export const PATCHES: { mod: string; from: string; to: string; use?: (string | [
   // nobody changes these sets, so they need no copy
   ...['key', 'pk', 'id', 'hotblocking', 'summarized'].map((name) => ({ mod: 'src/backend/utils/cache/relcache', from: `bms_copy(relation.rd_${name}attr)`, to: `relation.rd_${name}attr` })),
   // made for every index scan, and rarely used
+  // Ascending keys often land past the rightmost item. Keep the regular tie and posting-list handling.
+  { mod: 'src/backend/access/nbtree/nbtsearch', from: '  cmpval = key.nextkey ? 0 : 1; // select comparison value', to: `  cmpval = key.nextkey ? 0 : 1; // select comparison value
+  if (opaque.btpo_next === 0 && high - low > 1 && _bt_compare(rel, key, page, high - 1) >= cmpval) {
+    low = high;
+  }` },
+  { mod: 'src/backend/access/nbtree/nbtsearch', from: '  stricthigh = high; // high initially strictly higher', to: `  stricthigh = high; // high initially strictly higher
+  if (!insertstate.bounds_valid && opaque.btpo_next === 0 && high - low > 1 && _bt_compare(rel, key, page, high - 1) > 0) {
+    low = high;
+  }` },
   { mod: 'src/backend/access/nbtree/nbtsearch', from: '    const notnullkey = new ScanKeyData();\n', to: '' },
   { mod: 'src/backend/access/nbtree/nbtsearch', from: 'bkey = notnullkey;', to: 'bkey = new ScanKeyData();' },
   { mod: 'src/backend/access/nbtree/nbtsearch', from: 'const startKeys: Arr<ScanKeyData> = newArray(32, null);', to: 'const startKeys: ScanKeyData[] = [];' },
   // the group of a relation among the fast-path locks: the product fits into a number, and & takes its lower half
   { mod: 'src/backend/storage/lmgr/lock', from: 'Number(BigInt.asUintN(64, BigInt(locktag.locktag_field2) * 49157n) & BigInt.asUintN(64, BigInt(FastPathLockGroupsPerBackend - 1)))', to: '(locktag.locktag_field2 * 49157 & FastPathLockGroupsPerBackend - 1)' },
   { mod: 'src/backend/storage/lmgr/lock', from: 'allocObjs(LOCALLOCKOWNER, locallock.maxLockOwners)', to: 'lazyObjs(LOCALLOCKOWNER)', use: ['lazyObjs'] },
+  // LOCALLOCKTAG.alloc() returns fresh zeroed bytes, including padding.
+  { mod: 'src/backend/storage/lmgr/lock', from: '  memset(localtag, 0, sizeof(LOCALLOCKTAG)); // must clear padding\n', to: '' },
   { mod: 'src/include/utils/rel', from: '  rd_smgr: SMgrRelationData = null;\n', to: '  rd_smgr: SMgrRelationData = null;\n  /** a slot for the checks of unique indexes */\n  checkSlot$: TupleTableSlot = null;\n', use: ['TupleTableSlot'].map((n): [string, string] => [n, 'src/include/executor/tuptable']) },
   // room for the most that fits on a page, of which most stays free
   ...['nbtdedup', 'nbtinsert'].flatMap((name) => ['TM_IndexDelete', 'TM_IndexStatus'].flatMap((type) => ['1358', 'MaxTIDsPerBTreePage'].map((n) => (

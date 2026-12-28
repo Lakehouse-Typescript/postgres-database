@@ -17,8 +17,8 @@ export class IndexedDbStore implements FileStore {
   readonly #db: IDBDatabase; readonly #release: () => void; #initial = new Map<number, number>(); #durability: IDBTransactionDurability;
   private constructor(db: IDBDatabase, release: () => void, durability: IDBTransactionDurability) { this.#db = db; this.#release = release; this.#durability = durability; }
 
-  static async open(name: string, durability: IDBTransactionDurability = 'strict'): Promise<IndexedDbStore> {
-    const release = await lock(`postgres:${name}`);
+  static async open(name: string, durability: IDBTransactionDurability = 'strict', wait?: { signal?: AbortSignal }): Promise<IndexedDbStore> {
+    const release = await lock(`postgres:${name}`, wait);
     try { const r = indexedDB.open(`postgres:${name}`, 1); r.onupgradeneeded = () => { r.result.createObjectStore('about'); r.result.createObjectStore('blocks'); }; return new IndexedDbStore(await request(r), release, durability); } catch (e) { release(); throw e; }
   }
   /** Delete a database. */
@@ -79,8 +79,8 @@ export class IndexedDbStore implements FileStore {
 function walk(n: Node, path: string, f: (path: string, n: Node) => void): void { if (path === SHARE) return; f(path, n); if (n.names) for (const [name, x] of n.names) walk(x, `${path}/${name}`, f); }
 
 /** One page at a time can have a database open. */
-async function lock(name: string): Promise<() => void> {
+async function lock(name: string, wait?: { signal?: AbortSignal }): Promise<() => void> {
   if (!globalThis.navigator?.locks) throw new Error('Persistent databases require Web Locks. Use a secure context or memory://');
   let release!: () => void; const held = new Promise<void>((ok) => { release = ok; });
-  await new Promise<void>((ok, no) => { navigator.locks.request(name, { ifAvailable: true }, (l) => { if (!l) { no(new Error('the database is already open, here or in another tab')); return; } ok(); return held; }).catch(no); }); return release;
+  await new Promise<void>((ok, no) => { navigator.locks.request(name, wait ?? { ifAvailable: true }, (l) => { if (!l) { no(new Error('the database is already open, here or in another tab')); return; } ok(); return held; }).catch(no); }); return release;
 }

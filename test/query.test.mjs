@@ -8,6 +8,89 @@ async function open(t, options) {
   return db;
 }
 
+test('index scans and retries agree at the right edge of a multi-page bigint index', async t => {
+  const db = await open(t);
+  await db.exec(`
+    create table ids (id bigint primary key);
+    insert into ids select 9007199254740992 + i from generate_series(1, 4096) i;
+    insert into ids values (-9223372036854775808), (-1), (0), (9223372036854775807);
+    set enable_seqscan = off;
+    set enable_bitmapscan = off`);
+  const replay = await db.query(`
+    insert into ids select 9007199254740992 + i from generate_series(4097, 1, -1) i
+    on conflict do nothing returning id::text`);
+  assert.deepEqual(replay.rows, [{ id: '9007199254745089' }]);
+  const last = await db.query('select id::text as k from ids where id <= 9223372036854775807 order by id desc limit 3');
+  assert.deepEqual(last.rows, [{ k: '9223372036854775807' }, { k: '9007199254745089' }, { k: '9007199254745088' }]);
+  assert.equal((await db.query('select id from ids where id > 9223372036854775807')).rowCount, 0);
+  const first = await db.query('select id::text as k from ids where id < 0 order by id');
+  assert.deepEqual(first.rows, [{ k: '-9223372036854775808' }, { k: '-1' }]);
+});
+
+test('descending and composite index scans retain equal keys and null ordering', async t => {
+  const db = await open(t);
+  await db.exec(`
+    create table events (k int, n int);
+    create index by_key on events (k desc nulls last, n);
+    insert into events select i % 8, i from generate_series(1, 4096) i;
+    insert into events values (null, 1), (null, 2), (0, 4096);
+    set enable_seqscan = off;
+    set enable_bitmapscan = off`);
+  const tail = await db.query('select k, n from events order by k asc nulls first, n desc limit 5');
+  assert.deepEqual(tail.rows, [
+    { k: null, n: 2 }, { k: null, n: 1 }, { k: 0, n: 4096 }, { k: 0, n: 4096 }, { k: 0, n: 4088 },
+  ]);
+  const range = await db.query('select n from events where k = 0 and n >= 4088 order by n');
+  assert.deepEqual(range.rows, [{ n: 4088 }, { n: 4096 }, { n: 4096 }]);
+});
+
+test('an index with posting lists retains every duplicate when more equal keys arrive', async t => {
+  const db = await open(t);
+  await db.exec(`
+    create table repeated (k int, n int);
+    insert into repeated select 7, i from generate_series(1, 4096) i;
+    create index on repeated (k);
+    insert into repeated select 7, i from generate_series(4097, 4608) i;
+    insert into repeated values (6, 0), (8, 4609);
+    set enable_seqscan = off;
+    set enable_bitmapscan = off`);
+  const { rows } = await db.query('select n from repeated where k < 8 order by k desc');
+  assert.equal(rows.pop().n, 0);
+  assert.deepEqual(rows.map(r => r.n).sort((a, b) => a - b), Array.from({ length: 4608 }, (_, i) => i + 1));
+});
+
+test('local advisory locks keep separate counts by key and mode', async t => {
+  const db = await open(t);
+  await db.exec(`
+    select pg_advisory_lock(1), pg_advisory_lock(1), pg_advisory_lock_shared(1);
+    select pg_advisory_lock(i) from generate_series(2, 50) i`);
+  const unlock = async sql => (await db.query(`select ${sql} as released`)).rows[0].released;
+  assert.equal(await unlock('pg_advisory_unlock(1)'), true);
+  assert.equal(await unlock('pg_advisory_unlock_shared(1)'), true);
+  assert.equal(await unlock('pg_advisory_unlock_shared(1)'), false);
+  assert.equal(await unlock('pg_advisory_unlock(1)'), true);
+  assert.equal(await unlock('pg_advisory_unlock(1)'), false);
+  const { rows } = await db.query('select pg_advisory_unlock(i) as released from generate_series(50, 2, -1) i');
+  assert.deepEqual(rows, Array(49).fill({ released: true }));
+});
+
+test('COPY preserves long decimal fields, alternative syntax and soft conversion errors', async t => {
+  const db = await open(t);
+  await db.exec('create table numbers (v bigint, n int)');
+  const values = ['0', '-9999999999', '10000000000', '9007199254740993', '-9223372036854775808', '9223372036854775807'];
+  const input = values.map((v, i) => `${v}\t${i}\n`).join('');
+  assert.equal(await db.copyFrom('copy numbers from stdin', [input.slice(0, 23), input.slice(23)]), values.length);
+  assert.deepEqual((await db.query('select v::text from numbers order by n')).rows, values.map(v => ({ v })));
+  for (const v of ['9223372036854775808', '-9223372036854775809']) {
+    await assert.rejects(db.copyFrom('copy numbers from stdin', `${v}\t0\n`), { code: '22003' });
+  }
+  await assert.rejects(db.copyFrom('copy numbers from stdin', '12x\t0\n'), { code: '22P02' });
+  assert.equal(await db.copyFrom('copy numbers from stdin (format csv, on_error ignore)',
+    '0x2a,10\ninvalid,11\n" +4_2 ",12\n000000000000000000042,13\n,14\n'), 4);
+  assert.deepEqual((await db.query('select v::text from numbers where n >= 10 order by n')).rows,
+    [{ v: '42' }, { v: '42' }, { v: '42' }, { v: null }]);
+});
+
 test('an error from a result parser never replays a completed write', async t => {
   const db = await open(t);
   await db.exec('create table events (id int)');

@@ -28,6 +28,39 @@ The first successful open saves the initial snapshot and startup changes togethe
 To retry the first open, reuse the same name and snapshot. A fatal error
 or protocol shutdown releases the lock before the operation settles.
 
+### Share a database across browser tabs
+
+Use the same name in each tab. A shared handle waits for the database's
+exclusive Web Lock at the start of each operation and releases it after the
+session closes. The browser also releases ownership when the tab exits.
+
+```js
+import { Postgres } from 'postgres-database/browser';
+
+const shared = Postgres.shared('idb://my-app', { worker: true });
+try {
+  await shared.transaction(async tx => {
+    await tx.exec('CREATE TABLE IF NOT EXISTS events (id int PRIMARY KEY)');
+    await tx.query('INSERT INTO events VALUES ($1) ON CONFLICT DO NOTHING', [42]);
+  });
+  console.log((await shared.query('TABLE events')).rows);
+} finally {
+  await shared.close();
+}
+```
+
+Each call opens a fresh PostgreSQL session. With `worker: true` the session
+runs in a dedicated worker. Batch related statements in `shared.transaction`
+to pay startup costs once and commit them together. Use `shared.withSession`
+for several operations that share temporary tables, settings or a connection.
+Inside either callback, use the supplied transaction or session for every
+statement. The callback holds the lock until cleanup completes.
+
+Pass an `AbortSignal` to `query` or `exec` to cancel a queued request.
+`shared.close()` withdraws waiting requests and lets active work finish.
+For an exclusive, long-lived session, use `Postgres.open` and close it when
+the shared handles can take over.
+
 ### Queries
 
 ```js

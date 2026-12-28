@@ -175,3 +175,90 @@ test('a worker reports a failed COMMIT and releases the database before the next
   assert.equal(result.closed, true);
   assert.deepEqual(result.rows, [{ id: 1 }]);
 });
+
+test('shared tabs queue complete transactions and keep temporary tables local to a session', async t => {
+  const context = await setup(t);
+  const first = await newPage(context), second = await newPage(context);
+  await first.evaluate(async () => {
+    window.shared = Postgres.shared('idb://turns');
+    await shared.exec('CREATE TABLE tally(i int); INSERT INTO tally VALUES (10)');
+    window.release = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    window.writing = shared.transaction(async tx => {
+      await tx.query('UPDATE tally SET i=i+1');
+      ready.resolve();
+      await release.promise;
+      await tx.query('UPDATE tally SET i=i+2');
+    });
+    await Promise.race([ready.promise, writing]);
+  });
+  await second.evaluate(() => {
+    window.shared = Postgres.shared('idb://turns', { worker: true });
+    window.waiting = shared.query('UPDATE tally SET i=i+$1 RETURNING i', [4]);
+  });
+  await second.waitForFunction(async () => (await navigator.locks.query()).pending.some(lock => lock.name === 'postgres:turns'));
+  await assert.rejects(second.evaluate(() => Postgres.open('idb://turns')), /already open/);
+  await first.evaluate(async () => { release.resolve(); await writing; });
+  assert.deepEqual(await second.evaluate(async () => (await waiting).rows), [{ i: 17 }]);
+  const result = await first.evaluate(async () => {
+    await shared.transaction(async tx => {
+      await tx.exec('UPDATE tally SET i=99');
+      throw new Error('rollback');
+    }).catch(err => { if (err.message !== 'rollback') throw err; });
+    const temp = await shared.withSession(async db => {
+      await db.exec('CREATE TEMP TABLE scratch AS SELECT i FROM tally');
+      return (await db.query('TABLE scratch')).rows;
+    });
+    const after = await shared.sql`SELECT to_regclass('scratch') AS temp, i FROM tally`;
+    await shared.close();
+    return { temp, rows: after.rows };
+  });
+  assert.deepEqual(result, { temp: [{ i: 17 }], rows: [{ temp: null, i: 17 }] });
+  await second.evaluate(async () => { await shared.close(); await Postgres.delete('idb://turns'); });
+});
+
+test('a waiting tab takes over after the owner exits mid-transaction', async t => {
+  const context = await setup(t);
+  const first = await newPage(context), second = await newPage(context);
+  await first.evaluate(async () => {
+    const db = Postgres.shared('idb://handoff', { worker: true });
+    const ready = Promise.withResolvers();
+    window.pending = db.withSession(async session => {
+      await session.exec('CREATE TABLE t(i int); INSERT INTO t VALUES (1)');
+      await session.transaction(async tx => {
+        await tx.exec('UPDATE t SET i = 99');
+        ready.resolve();
+        await new Promise(() => {});
+      });
+    });
+    await Promise.race([ready.promise, pending]);
+  });
+  await second.evaluate(() => {
+    window.shared = Postgres.shared('idb://handoff');
+    window.result = shared.query('UPDATE t SET i=i+1 RETURNING i');
+  });
+  await second.waitForFunction(async () => (await navigator.locks.query()).pending.some(lock => lock.name === 'postgres:handoff'));
+  await first.close();
+  assert.deepEqual(await second.evaluate(async () => (await result).rows), [{ i: 2 }]);
+  await second.evaluate(async () => { await shared.close(); await Postgres.delete('idb://handoff'); });
+});
+
+test('queued shared calls honor abort and close in both the page and a dedicated worker', async t => {
+  const context = await setup(t);
+  const first = await newPage(context), second = await newPage(context);
+  await first.evaluate(async () => { window.db = await Postgres.open('idb://busy'); });
+  for (const worker of [false, true]) {
+    await second.evaluate(worker => {
+      window.shared = Postgres.shared('idb://busy', { worker });
+      window.controller = new AbortController();
+      window.pending = shared.query('SELECT 1', [], { signal: controller.signal }).catch(e => e.name);
+    }, worker);
+    await second.waitForFunction(async () => (await navigator.locks.query()).pending.some(lock => lock.name === 'postgres:busy'));
+    assert.equal(await second.evaluate(() => { controller.abort(); return pending; }), 'AbortError');
+    await second.evaluate(() => { window.pending = shared.exec('SELECT 2').catch(e => e.name); });
+    await second.waitForFunction(async () => (await navigator.locks.query()).pending.some(lock => lock.name === 'postgres:busy'));
+    assert.equal(await second.evaluate(async () => { await shared.close(); return pending; }), 'AbortError');
+    await assert.rejects(second.evaluate(() => shared.query('SELECT 3')), /closed/);
+  }
+  await first.evaluate(async () => { await db.close(); await Postgres.delete('idb://busy'); });
+});

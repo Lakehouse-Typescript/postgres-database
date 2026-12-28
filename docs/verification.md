@@ -30,7 +30,8 @@ BROWSER=webkit npm run test:browser
 ```
 
 Chromium is the default. Set `BROWSER_BIN` to use a compatible local executable.
-These checks exercise Web Locks across tabs, worker commits, deletion, startup
+These checks exercise Web Locks across tabs, transaction isolation, ownership
+transfer after a tab exits, queued cancellation, worker commits, deletion, startup
 retries, fatal errors and protocol shutdown. They force an IndexedDB abort and an exception
 while requests are being queued. Each test reopens the database and checks
 the rows that survived.

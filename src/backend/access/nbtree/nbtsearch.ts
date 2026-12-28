@@ -328,6 +328,9 @@ export function _bt_binsrch(rel: RelationData, key: BTScanInsertData, buf: Buffe
   // We can fall out when high == low.
   high++; // establish the loop invariant for high
   cmpval = key.nextkey ? 0 : 1; // select comparison value
+  if (opaque.btpo_next === 0 && high - low > 1 && _bt_compare(rel, key, page, high - 1) >= cmpval) {
+    low = high;
+  }
   while (high > low) {
     const mid: OffsetNumber = low + Math.trunc((high - low) / 2) & 0xffff;
     // We have low <= mid < high, so mid points at a real slot
@@ -435,6 +438,9 @@ export function _bt_binsrch_insert(rel: RelationData, insertstate: BTInsertState
     high++; // establish the loop invariant for high
   }
   stricthigh = high; // high initially strictly higher
+  if (!insertstate.bounds_valid && opaque.btpo_next === 0 && high - low > 1 && _bt_compare(rel, key, page, high - 1) > 0) {
+    low = high;
+  }
   cmpval = 1; // !nextkey comparison value
   while (high > low) {
     const mid: OffsetNumber = low + Math.trunc((high - low) / 2) & 0xffff;
@@ -563,8 +569,9 @@ export function _bt_compare(rel: RelationData, key: BTScanInsertData, page: Ptr,
     return 1;
   }
   const at = base + (m.getU32(base + 24 - 4 + offnum * 4) & 0x7fff), info = m.getU16(at + 6);
-  const itup = new IndexTupleData(m, at), itupdesc: TupleDescData = rel.rd_att;
-  const ntupatts = (info & INDEX_ALT_TID_MASK) === 0 || !BTreeTupleIsPivot(itup) ? rel.rd_index.indnatts : ItemPointerGetOffsetNumberNoCheck(itup) & 0xfff;
+  // Most leaf comparisons finish on the first column, before we need a tuple view.
+  const alt = (info & INDEX_ALT_TID_MASK) !== 0 ? new IndexTupleData(m, at) : null;
+  const ntupatts = alt !== null && BTreeTupleIsPivot(alt) ? ItemPointerGetOffsetNumberNoCheck(alt) & 0xfff : rel.rd_index.indnatts;
   const ncmpkey = ntupatts < key.keysz ? ntupatts : key.keysz;
   let scankey: ScanKeyData = firstOf(key.scankeys), i = 1;
   // The first column of the usual types, when the tuple has no nulls and its data starts right after the header.
@@ -575,13 +582,8 @@ export function _bt_compare(rel: RelationData, key: BTScanInsertData, page: Ptr,
       const x = m.getI32(at + 8), y = DatumGetInt32(b);
       result = x > y ? 1 : x === y ? 0 : -1;
     } else if (cmp === btint8cmp || cmp === timestamp_cmp) {
-      const hi = m.getI32(at + 12), y = DatumGetInt64(b), top = Number(y >> 32n);
-      if (hi !== top) {
-        result = hi > top ? 1 : -1;
-      } else {
-        const x = m.getI64(at + 8);
-        result = x > y ? 1 : x === y ? 0 : -1;
-      }
+      const x = m.getI64(at + 8), y = DatumGetInt64(b);
+      result = x > y ? 1 : x === y ? 0 : -1;
     } else if (cmp === btoidcmp) {
       const x = m.getU32(at + 8), y = DatumGetObjectId(b);
       result = x > y ? 1 : x === y ? 0 : -1;
@@ -594,6 +596,7 @@ export function _bt_compare(rel: RelationData, key: BTScanInsertData, page: Ptr,
       i = 2;
     }
   }
+  const itup = alt ?? new IndexTupleData(m, at), itupdesc: TupleDescData = rel.rd_att;
   const isNull = [false];
   for (; i <= ncmpkey; i++) {
     const datum = index_getattr(itup, scankey.sk_attno, itupdesc, isNull);

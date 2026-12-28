@@ -1245,7 +1245,7 @@ export function CopyReadAttributesText(cstate: CopyFromStateData): number {
   for (;;) {
     let found_delim: boolean = false;
     let start_ptr: Ptr = null;
-    let end_ptr: Ptr = null;
+    let endOffset = 0;
     let input_len: number = 0;
     let saw_non_ascii: boolean = false;
     // Make sure there is enough space for the next value
@@ -1267,7 +1267,7 @@ export function CopyReadAttributesText(cstate: CopyFromStateData): number {
     // check.
     for (;;) {
       let c: number = 0;
-      end_ptr = ptrTo(cur_ptr$, cur_ptr);
+      endOffset = cur_ptr;
       if (cur_ptr >= line_end_ptr.$o) {
         break;
       }
@@ -1361,7 +1361,7 @@ export function CopyReadAttributesText(cstate: CopyFromStateData): number {
       output_ptr$.i8[output_ptr++] = c;
     }
     // Check whether raw input matched null marker
-    input_len = end_ptr.$o - start_ptr.$o | 0;
+    input_len = endOffset - start_ptr.$o | 0;
     if (input_len === cstate.opts.null_print_len && strncmp(start_ptr, cstate.opts.null_print, input_len) === 0) {
       cstate.raw_fields[fieldno] = null;
     // Check whether raw input matched default marker
@@ -1411,7 +1411,7 @@ export function CopyReadAttributesCSV(cstate: CopyFromStateData): number {
   let found_delim: boolean = false;
   let saw_quote: boolean = false;
   let start_ptr: Ptr = null;
-  let end_ptr: Ptr = null;
+  let endOffset = 0;
   let input_len: number = 0;
   const delimc: number = cstate.opts.delim.$i8(0);
   const quotec: number = cstate.opts.quote.$i8(0);
@@ -1464,7 +1464,7 @@ export function CopyReadAttributesCSV(cstate: CopyFromStateData): number {
         let c: number = 0;
         // Not in quote
         for (;;) {
-          end_ptr = ptrTo(cur_ptr$, cur_ptr);
+          endOffset = cur_ptr;
           if (cur_ptr >= line_end_ptr.$o) {
             break endfield;
           }
@@ -1484,7 +1484,7 @@ export function CopyReadAttributesCSV(cstate: CopyFromStateData): number {
         }
         // In quote
         for (;;) {
-          end_ptr = ptrTo(cur_ptr$, cur_ptr);
+          endOffset = cur_ptr;
           if (cur_ptr >= line_end_ptr.$o) {
             throw ereport(21, $c, 2215, 'CopyReadAttributesCSV')(errcode(67240066), errmsg("unterminated CSV quoted field"));
           }
@@ -1516,7 +1516,7 @@ export function CopyReadAttributesCSV(cstate: CopyFromStateData): number {
     // Terminate attribute value in output area
     output_ptr$.i8[output_ptr++] = 0 /* \x0 */;
     // Check whether raw input matched null marker
-    input_len = end_ptr.$o - start_ptr.$o | 0;
+    input_len = endOffset - start_ptr.$o | 0;
     if (!saw_quote && input_len === cstate.opts.null_print_len && strncmp(start_ptr, cstate.opts.null_print, input_len) === 0) {
       cstate.raw_fields[fieldno] = null;
     // Check whether raw input matched default marker
