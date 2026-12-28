@@ -2,7 +2,7 @@
 
 Run SQL, PL/pgSQL and transactions in Node.js or a browser with a TypeScript port of PostgreSQL 19. Embed the database in your app or start a server for psql and PostgreSQL drivers.
 
-Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
@@ -56,6 +56,6 @@ Run `npx postgres-database ./pgdata --port 0` as a regular user. Connect with ps
 
 [Validate returned rows](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#verify-the-row-shape-at-runtime) before passing them to your application.
 
-[Browser and IndexedDB](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#in-the-browser) · [Query API](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#queries) · [Snapshots and incremental checkpoints](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#notifications-copies-and-snapshots) · [How the port works](docs/porting.md) · [Verification](docs/verification.md)
+[Browser and IndexedDB](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#in-the-browser) · [Query API](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#queries) · [Snapshots and incremental checkpoints](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#notifications-copies-and-snapshots) · [How the port works](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/porting.md) · [Verification](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/verification.md)
 
 Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association of Canada.

@@ -67,7 +67,8 @@
     "share",
     "LICENSE",
     "NOTICE",
-    "README.md"
+    "README.md",
+    "FEATURES.md"
   ],
   "scripts": {
     "prepack": "npm run build",
