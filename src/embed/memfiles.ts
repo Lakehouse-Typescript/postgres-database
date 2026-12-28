@@ -29,6 +29,8 @@ export class MemoryFiles implements FileSystem {
   #next = 1; #open: (Node | null)[] = [null]; #free: number[] = [];
   /** Null when nobody keeps the files. */
   changes: Changes | null = null;
+  /** Page ordinals in the last incremental checkpoint, separate from store flushes. */
+  checkpointPages?: WeakMap<Uint8Array, number>;
 
   constructor() { this.root = this.node(DIR | 0o755); }
   node(mode: number): Node { return new Node(this.#next++, mode, Date.now()); }
@@ -57,7 +59,14 @@ export class MemoryFiles implements FileSystem {
   }
   #changed(): void { if (this.changes) this.changes.tree = true; }
   #dropped(n: Node): void { if (--n.links === 0 && this.changes) { this.changes.blocks.delete(n); this.changes.gone.add(n.ino); } this.#changed(); }
-  #touched(n: Node, block: number): void { if (!this.changes || n.links === 0) return; let s = this.changes.blocks.get(n); if (!s) this.changes.blocks.set(n, (s = new Set())); s.add(block); }
+  #touched(n: Node, block: number): void {
+    const page = n.blocks[block];
+    if (page) this.checkpointPages?.delete(page);
+    if (!this.changes || n.links === 0) return;
+    let s = this.changes.blocks.get(n);
+    if (!s) this.changes.blocks.set(n, (s = new Set()));
+    s.add(block);
+  }
 
   open(path: string, flags: number, mode: number): number {
     let n = this.#find(path, true);

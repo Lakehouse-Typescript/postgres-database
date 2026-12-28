@@ -17,6 +17,7 @@ export interface Backend {
   readonly supportsInterrupt?: boolean;
   /** A database checkpoint, compressed by default. */
   save(compression?: SaveOptions['compression']): Promise<Uint8Array>;
+  saveIncremental?(): Promise<IncrementalCheckpoint>;
   close(): Promise<void>;
 }
 
@@ -33,6 +34,15 @@ export interface TransactionOptions { isolation?: 'read uncommitted' | 'read com
 export interface SaveOptions {
   /** Gzip by default. Choose 'none' for a raw checkpoint ready for local transfer or page storage. */
   compression?: 'gzip' | 'none';
+}
+/** A PGP1 image split into its directory and a mix of borrowed and new pages. */
+export interface IncrementalCheckpoint {
+  /** Padded directory, copied as the prefix of the raw image. */
+  header: Uint8Array;
+  /** One entry per output page. Positive values are one-based page numbers in the previous image. */
+  references: Uint32Array;
+  /** Consecutive 8192-byte pages, one per zero in references, in order. */
+  pages: Uint8Array;
 }
 export interface ClientOptions {
   /** Readers for types, by type number. They come before the usual ones. */
@@ -397,6 +407,10 @@ class Session {
     return this.#closing;
   }
   save(compression: SaveOptions['compression']): Promise<Uint8Array> { return this.#backend.save(compression); }
+  saveIncremental(): Promise<IncrementalCheckpoint> {
+    if (!this.#backend.saveIncremental) throw new Error('this backend does not support incremental checkpoints');
+    return this.#backend.saveIncremental();
+  }
 }
 
 const IDLE = 2000;
@@ -481,6 +495,15 @@ export class Database extends Queryable {
       if (s.status !== 'I') throw new Error('a transaction is open');
       await s.exec('checkpoint (flush_unlogged)');
       return s.save(compression);
+    });
+  }
+  /** Relative to the preceding incremental checkpoint or the original load image.
+   * A fresh database starts with all pages. Ordinary save() calls leave this chain intact. */
+  saveIncremental(): Promise<IncrementalCheckpoint> {
+    return this.#alone(async s => {
+      if (s.status !== 'I') throw new Error('a transaction is open');
+      await s.exec('checkpoint (flush_unlogged)');
+      return s.saveIncremental();
     });
   }
   /** Finish what is running and shut the database down. */

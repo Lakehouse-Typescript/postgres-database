@@ -2,9 +2,9 @@
 import type { Engine } from './parts.ts';
 import type { Host } from '../runtime/host.ts';
 import { newProcessIn, newProcessTable } from '../runtime/shared.ts';
-import { startupError, type Backend, type SaveOptions, type SessionSettings } from '../client/client.ts';
+import { startupError, type Backend, type IncrementalCheckpoint, type SaveOptions, type SessionSettings } from '../client/client.ts';
 import { MemoryFiles } from './memfiles.ts';
-import { compress, decompress, pack, unpack } from './pack.ts';
+import { compress, decompress, pack, packIncremental, unpack } from './pack.ts';
 import { asShutDown, reset } from './reset.ts';
 import { MAJOR } from '../initdb/core.ts';
 
@@ -21,6 +21,7 @@ const CHECKPOINT_AFTER = 16 << 20;
 export class EngineBackend implements Backend {
   readonly greeting: Uint8Array; readonly engine: Engine; readonly #session: InstanceType<Engine['Session']>; readonly #saved: (() => Uint8Array) | null; readonly #limit: number;
   #failed = false;
+  saveIncremental?: () => Promise<IncrementalCheckpoint>;
   /** Called after messages were answered, and after the end. */
   afterwards: (() => void | Promise<void>) | null = null; closed: (() => void | Promise<void>) | null = null;
   constructor(engine: Engine, host: Host, dataDir: string, o: SessionSettings, lines: Lines, saved: (() => Uint8Array) | null = null, limit = CHECKPOINT_AFTER) {
@@ -59,7 +60,9 @@ export class EngineBackend implements Backend {
 const TEMPORARY = new RegExp(`^${SHARE}$|^${DATA}/(postmaster\\.(pid|opts)$|(pg_wal|pg_stat_tmp|pg_dynshmem|pg_notify|pg_subtrans)/)|/pgsql_tmp|/pg_internal\\.init|/t\\d+_\\d+[^/]*$`);
 const CONTROL = `${DATA}/global/pg_control`;
 /** The files as of the checkpoint that was just written. The log is left out: nothing in it is newer. */
-function snapshot(fs: MemoryFiles): Uint8Array { return pack(fs, '', (p) => TEMPORARY.test(p), new Map([[CONTROL, asShutDown(readFile(fs, CONTROL))]])); }
+const skip = (path: string) => TEMPORARY.test(path);
+const overrides = (fs: MemoryFiles) => new Map([[CONTROL, asShutDown(readFile(fs, CONTROL))]]);
+function snapshot(fs: MemoryFiles): Uint8Array { return pack(fs, '', skip, overrides(fs)); }
 
 /** Give a database that was just unpacked its own identity and an empty log. */
 export function renew(fs: MemoryFiles, random: (b: Uint8Array) => void, segmentSize: number): void {
@@ -91,14 +94,21 @@ export async function openInMemory(a: Assets, o: MemoryOptions, store: FileStore
     if (old && o.load) throw new Error('this database exists already, so nothing can be loaded into it');
     // Observe every asset request immediately, including when several fail together.
     const [engine, files, pack] = await Promise.all([a.engine(), a.share().then(decompress), old ?? o.load ?? a.template()]);
+    if (o.load) fs.checkpointPages = new WeakMap();
     unpack(fs, await decompress(pack));
     store?.started(fs);
     if (old) await store!.load(fs);
     else { if (store) fs.track(); renew(fs, o.random, 1 << 20); }
+    // Share assets have a separate page numbering and are excluded from snapshots.
+    const base = fs.checkpointPages;
+    fs.checkpointPages = undefined;
     fs.quietly(() => unpack(fs, files));
+    fs.checkpointPages = base;
     if (store && !fs.changes) fs.track();
     const lines = new Lines(o.onLog), host = embeddedHost(o.pid, o.procs, { ...o.system, fs, program: `${HOME}/bin/postgres`, random: o.random, print: (_fd, b) => lines.add(b) });
-    const b = new EngineBackend(engine, host, DATA, { ...o, settings: { ...(store ? STORED : IN_MEMORY), ...o.settings } }, lines, () => snapshot(fs)); if (!store) return b;
+    const b = new EngineBackend(engine, host, DATA, { ...o, settings: { ...(store ? STORED : IN_MEMORY), ...o.settings } }, lines, () => snapshot(fs));
+    b.saveIncremental = async () => packIncremental(fs, skip, overrides(fs));
+    if (!store) return b;
     // Publish the base and startup writes together, once the session is usable.
     await store.flush(fs, old ? undefined : pack);
     b.afterwards = () => { const c = fs.changes!; return c.tree || c.blocks.size || c.gone.size ? store.flush(fs) : undefined; };
