@@ -1,6 +1,7 @@
 // The embedded database: one backend without a server around it. Protocol
 // messages go in as bytes, and the answers come back as bytes.
 import { host } from '../runtime/host.ts';
+import { runSignals } from '../runtime/process.ts';
 import { addFd } from '../runtime/io.ts';
 import { ProcExit, ereport, setIdle } from '../runtime/error.ts';
 import { cstring, utf8 } from '../runtime/c.ts';
@@ -52,6 +53,7 @@ export class Session {
   /** Exit code of the backend, once it has ended. */
   ended: number | null = null;
   #scope?: string;
+  #more?: (reply: Uint8Array) => Uint8Array | null;
   #left: Uint8Array = NONE; #out: Uint8Array[] = []; #written = 0;
 
   /** Open the data folder. Returns what the server says before the first command, ending with ReadyForQuery, or an error. */
@@ -63,11 +65,13 @@ export class Session {
     return this.#guard(() => { this.ended = runMain([...args, o.database]); });
   }
   /** Run these messages; the last one has to be complete. */
-  send(messages: Uint8Array, scope?: string): Uint8Array {
+  send(messages: Uint8Array, scope?: string, more?: (reply: Uint8Array) => Uint8Array | null): Uint8Array {
     if (this.ended !== null) throw new Error('the database is closed');
     this.#left = messages;
     this.#scope = scope;
-    return this.#guard(() => PostgresLoop(true));
+    this.#more = more;
+    try { return this.#guard(() => PostgresLoop(true)); }
+    finally { this.#more = undefined; }
   }
 
   /** What the other processes of a server do now and then: write the log out, and a checkpoint when the log since the last one is longer than this. */
@@ -78,7 +82,11 @@ export class Session {
 
   #guard(f: () => void): Uint8Array {
     try { f(); } catch (e) { if (e instanceof ProcExit) this.ended = e.code; else if (e !== idle) throw e; }
-    if (this.ended !== null) closeFiles(); const all = this.#out; this.#out = []; if (all.length === 1) return all[0];
+    if (this.ended !== null) closeFiles();
+    return this.#drain();
+  }
+  #drain(): Uint8Array {
+    const all = this.#out; this.#out = []; if (all.length === 1) return all[0];
     const b = new Uint8Array(all.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of all) { b.set(x, at); at += x.length; } return b;
   }
   /** What the postmaster and the startup packet do for an ordinary connection. */
@@ -95,7 +103,18 @@ export class Session {
       }
       utility(...args);
     });
-    const take = (b: Uint8Array): number => { if (this.#left.length === 0) this.#left = NO_MORE; const n = Math.min(b.length, this.#left.length); b.set(this.#left.subarray(0, n)); this.#left = this.#left.subarray(n); return n; };
+    const take = (b: Uint8Array): number => {
+      if (this.#left.length === 0) {
+        this.#left = this.#more?.(this.#drain()) ?? NO_MORE;
+        // The worker waited outside the usual poll loop. Deliver any elapsed
+        // alarms now, while COPY still defers cancellation until a whole frame.
+        if (this.#more) runSignals();
+      }
+      const n = Math.min(b.length, this.#left.length);
+      b.set(this.#left.subarray(0, n));
+      this.#left = this.#left.subarray(n);
+      return n;
+    };
     const input: any = { read: take, asked: () => false, size: 0, ended: 1 }; Object.defineProperty(input, 'used', { get: () => this.#left.length });
     const s = new ClientSocket(); s.sock = addFd({ kind: 'socket', ch: { buf: null as any, id: 1, local: '', remote: '' }, in: input, out: { room: 1, abandoned: 0 } as any, refs: 1, family: 1, opts: new Map() });
     s.raddr.salen = 2; s.raddr.ss_family = 1; const port = pq_init(s); port.proto = 196610; set_FrontendProtocol(196610); set_MyProcPort(port);

@@ -16,5 +16,6 @@
 
 - Start a PostgreSQL server for command-line tools and drivers.
 - Use `psql` to query data and manage database objects.
+- Open with `{ worker: true }` to serve interactive `COPY FROM STDIN` through `db.protocolWithInput(request, read)`. Forward each intermediate reply to the client, then return one complete frontend message. Return `null` to cancel input. Forward the final reply after the promise resolves. The database worker waits for input while the application continues serving its socket.
 
 [Embedded](README.md#embedded) · [Server](README.md#server) · [Verify the row shape at runtime](README.md#verify-the-row-shape-at-runtime)

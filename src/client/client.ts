@@ -3,12 +3,17 @@
 import { Reader, Writer } from './messages.ts';
 import { parserFor, serialize, type Parser, type Serializer } from './types.ts';
 
+/** Deliver the pending reply, then provide the next complete frontend message, or null to cancel COPY. */
+export type ProtocolInput = (reply: Uint8Array) => Uint8Array | null | Promise<Uint8Array | null>;
+
 /** Where the messages go. */
 export interface Backend {
   /** What the server said when the session began. */
   readonly greeting: Uint8Array;
   /** Send whole messages. A managed callback protects its savepoint, or the outer transaction for ''. */
-  send(messages: Uint8Array, scope?: string): Uint8Array | Promise<Uint8Array>;
+  send(messages: Uint8Array, scope?: string, more?: (reply: Uint8Array) => Uint8Array | null): Uint8Array | Promise<Uint8Array>;
+  /** In a worker, wait for more bytes during COPY while the caller can service its socket. */
+  sendWithInput?(messages: Uint8Array, scope: string | undefined, read: ProtocolInput, failed: (reason: unknown) => void): Promise<Uint8Array>;
   /** The session ended during the last exchange, even if Terminate had no reply. */
   readonly sessionEnded?: boolean;
   /** Stop the statements that are sent, until it is called with false. */
@@ -88,6 +93,51 @@ export const join = (parts: readonly any[], between = ', '): Sql => new Sql(part
 export const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 export const quoteLiteral = (text: string): string => (text.includes('\\') ? ` E'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'` : `'${text.replace(/'/g, "''")}'`);
 
+// PostgreSQL tells us each parameter type during Describe. Preserve ordinary
+// input data until then, and leave custom classes intact for their serializers.
+export function captureQuery(query: string | Sql, params: readonly any[] = []) {
+  const input = query instanceof Sql ? query.compile() : { text: query, params };
+  if (input.params.length > 65535) throw new RangeError('a query can bind at most 65535 parameters');
+  if (!input.params.length) return { text: input.text, params: [] };
+  const copies = new WeakMap<object, any>();
+  function copy(value: any): any {
+    if (value === null || typeof value !== 'object') return value;
+    if (copies.has(value)) return copies.get(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype === Uint8Array.prototype || (typeof Buffer !== 'undefined' && prototype === Buffer.prototype)) {
+      return Uint8Array.prototype.slice.call(value);
+    }
+    if (prototype === ArrayBuffer.prototype) return value.slice(0);
+    if (prototype === Date.prototype) return new Date(value.getTime());
+    if (prototype === Array.prototype && Array.isArray(value)) {
+      const array = new Array(value.length);
+      copies.set(value, array);
+      for (let i = 0; i < array.length; i++) if (i in value) array[i] = copy(value[i]);
+      return array;
+    }
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    // Raw JSON has an immutable internal brand. Objects with a serialization
+    // hook can also depend on identity or non-enumerable state.
+    if ((JSON as any).isRawJSON?.(value) || typeof value.toJSON === 'function') return value;
+    const record = Object.create(prototype);
+    copies.set(value, record);
+    for (const key of Object.keys(value)) {
+      Object.defineProperty(record, key, { value: copy(value[key]), enumerable: true, writable: true, configurable: true });
+    }
+    return record;
+  }
+  return { text: input.text, params: input.params.map(copy) };
+}
+
+// Buffer.slice() can share memory. Copy only inline data and let producers
+// supply their chunks once the queued command starts reading.
+export function captureCopy(data: CopyInput): CopyInput {
+  const copy = (part: string | Uint8Array) => part instanceof Uint8Array ? new Uint8Array(part) : part;
+  if (data instanceof Uint8Array) return copy(data);
+  if (Array.isArray(data) && data[Symbol.iterator] === Array.prototype[Symbol.iterator]) return data.map(copy);
+  return data;
+}
+
 interface Prepared { name: string; params: number[]; fields: Field[] }
 /** Only a server error during Bind can authorize a fresh attempt. */
 class StalePlan {
@@ -139,9 +189,15 @@ export class Transaction extends Queryable {
     });
   }
   [drain](): Promise<void> { this.#closed = true; return this.#last; }
-  query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> { return this.#statement((s) => stoppable(s, options?.signal, () => s.query<T>(query, params, options))); }
+  async query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> {
+    const input = captureQuery(query, params);
+    return this.#statement((s) => stoppable(s, options?.signal, () => s.query<T>(input.text, input.params, options)));
+  }
   exec(script: string, options?: QueryOptions): Promise<Result[]> { return this.#statement((s) => stoppable(s, options?.signal, () => s.exec(script, options))); }
-  copyFrom(command: string, data: CopyInput): Promise<number> { return this.#statement((s) => s.copyFrom(command, data)); }
+  async copyFrom(command: string, data: CopyInput): Promise<number> {
+    const input = captureCopy(data);
+    return this.#statement((s) => s.copyFrom(command, input));
+  }
   copyTo(command: string): Promise<Uint8Array> { return this.#statement((s) => s.copyTo(command)); }
   /** Undo everything so far and end the transaction. */
   rollback(): Promise<void> {
@@ -218,10 +274,11 @@ class Session {
     return null;
   }
   #closing: Promise<void> | null = null;
-  async #exchange(messages: Uint8Array): Promise<Uint8Array> {
+  async #exchange(messages: Uint8Array, input?: { read: ProtocolInput; failed: (reason: unknown) => void }): Promise<Uint8Array> {
+    if (input && !this.#backend.sendWithInput) throw new Error('protocolWithInput requires a worker backend with shared memory');
     if (this.ended) throw new Error('the database is closed');
     try {
-      const reply = await this.#backend.send(messages, this.scope);
+      const reply = input ? await this.#backend.sendWithInput!(messages, this.scope, input.read, input.failed) : await this.#backend.send(messages, this.scope);
       if (this.#backend.sessionEnded) this.ended = true;
       return reply;
     }
@@ -233,14 +290,25 @@ class Session {
   }
   async #send(): Promise<Reader> { return new Reader(await this.#exchange(this.#w.take())); }
   /** Bytes in, bytes out, while still noticing what the answer says about the session. */
-  async protocol(messages: Uint8Array): Promise<Uint8Array> {
+  async protocol(messages: Uint8Array, read?: ProtocolInput): Promise<Uint8Array> {
     if (this.ended) throw new Error('the database is closed');
     // A worker transfers the buffer. Keep the caller's bytes usable and defer
     // closing our plans until the next ordinary request, outside this exchange.
-    const out = await this.#exchange(new Uint8Array(messages)), r = new Reader(out);
+    let failure: { reason: unknown } | undefined;
+    const out = await this.#exchange(new Uint8Array(messages), read && {
+      read: reply => { this.#observe(reply); return read(reply); },
+      failed: reason => { failure = { reason }; },
+    });
     this.#forget(); this.changed = true;
-    while (r.next()) if ('ZSAE'.includes(r.kind)) this.#common(r);
+    this.#observe(out);
+    // A failed producer cancels COPY. PostgreSQL still reports the transaction
+    // status, so consume that reply before returning the producer's own error.
+    if (failure) throw failure.reason;
     return out;
+  }
+  #observe(out: Uint8Array): void {
+    const r = new Reader(out);
+    while (r.next()) if ('ZSAE'.includes(r.kind)) this.#common(r);
   }
 
   #fields(r: Reader): Field[] { const n = r.uint16(), out: Field[] = []; for (let i = 0; i < n; i++) { const name = r.string(), table = r.uint32(), column = r.int16(), type = r.uint32(); r.int16(); const modifier = r.int32(); r.int16(); out.push({ name, type, table, column, modifier }); } return out; }
@@ -333,10 +401,8 @@ class Session {
     return p;
   }
 
-  async query<T>(query: string | Sql, params: readonly any[] = [], o?: QueryOptions, again = false): Promise<Result<T>> {
-    if (query instanceof Sql) { const q = query.compile(); query = q.text; params = q.params; } const text = query;
+  async query<T>(text: string, params: readonly any[] = [], o?: QueryOptions, again = false): Promise<Result<T>> {
     try {
-      if (params.length > 65535) throw new RangeError('a query can bind at most 65535 parameters');
       let p = this.#prepared.get(text); const w = this.#w;
       if (!p) {
         const often = this.#seen.has(text), name = often ? `s${++this.#count}` : ''; if (this.#seen.size > 1000) this.#seen.clear(); this.#seen.add(text);
@@ -458,9 +524,15 @@ export class Database extends Queryable {
   get closed(): boolean { return this.#closing !== null || this.#s.ended; }
   /** Settings the server reports, such as server_version and TimeZone. */
   get parameters(): ReadonlyMap<string, string> { return this.#s.parameters; }
-  query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> { return this.#alone((s) => stoppable(s, options?.signal, () => s.query<T>(query, params, options))); }
+  async query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> {
+    const input = captureQuery(query, params);
+    return this.#alone((s) => stoppable(s, options?.signal, () => s.query<T>(input.text, input.params, options)));
+  }
   exec(script: string, options?: QueryOptions): Promise<Result[]> { return this.#alone((s) => stoppable(s, options?.signal, () => s.exec(script, options))); }
-  copyFrom(command: string, data: CopyInput): Promise<number> { return this.#alone((s) => s.copyFrom(command, data)); }
+  async copyFrom(command: string, data: CopyInput): Promise<number> {
+    const input = captureCopy(data);
+    return this.#alone((s) => s.copyFrom(command, input));
+  }
   copyTo(command: string): Promise<Uint8Array> { return this.#alone((s) => s.copyTo(command)); }
   transaction<T>(work: (tx: Transaction) => Promise<T> | T, options?: TransactionOptions): Promise<T> { return this.#alone((s) => runTransaction(s, work, 0, options)); }
   /** Call a function for every NOTIFY on a channel. Gives a function that stops it. */
@@ -488,6 +560,12 @@ export class Database extends Queryable {
   }
   /** Send messages of the PostgreSQL protocol and get the answer, for drivers and proxies. The startup message is already done. */
   protocol(messages: Uint8Array): Promise<Uint8Array> { return this.#alone((s) => s.protocol(messages)); }
+  /** A worker can accept COPY data after sending CopyInResponse. The callback gets
+   * each intermediate reply exactly once. Return one complete frontend message
+   * per call, or null for end of input. The promise returns the final reply. */
+  protocolWithInput(messages: Uint8Array, read: ProtocolInput): Promise<Uint8Array> {
+    return this.#alone(s => s.protocol(messages, read));
+  }
   /** A gzip or raw checkpoint. Both formats can be passed to `open` as `load`. */
   save({ compression = 'gzip' }: SaveOptions = {}): Promise<Uint8Array> {
     return this.#alone(async (s) => {

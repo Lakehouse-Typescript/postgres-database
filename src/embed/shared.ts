@@ -1,4 +1,4 @@
-import { Queryable, type Database, type QueryOptions, type Result, type Row, type Sql, type Transaction, type TransactionOptions } from '../client/client.ts';
+import { captureCopy, captureQuery, Queryable, type Database, type QueryOptions, type Result, type Row, type Sql, type Transaction, type TransactionOptions } from '../client/client.ts';
 
 /** Short-lived sessions that take turns owning one IndexedDB database across tabs. */
 export class SharedDatabase extends Queryable {
@@ -29,14 +29,16 @@ export class SharedDatabase extends Queryable {
     finally { this.#pending.delete(task); }
   }
 
-  query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> {
-    return this.withSession(db => db.query<T>(query, params, options), options?.signal);
+  async query<T = Row>(query: string | Sql, params?: readonly any[], options?: QueryOptions): Promise<Result<T>> {
+    const input = captureQuery(query, params);
+    return this.withSession(db => db.query<T>(input.text, input.params, options), options?.signal);
   }
   exec(script: string, options?: QueryOptions): Promise<Result[]> {
     return this.withSession(db => db.exec(script, options), options?.signal);
   }
-  copyFrom(command: string, data: Parameters<Database['copyFrom']>[1]): Promise<number> {
-    return this.withSession(db => db.copyFrom(command, data));
+  async copyFrom(command: string, data: Parameters<Database['copyFrom']>[1]): Promise<number> {
+    const input = captureCopy(data);
+    return this.withSession(db => db.copyFrom(command, input));
   }
   copyTo(command: string): Promise<Uint8Array> {
     return this.withSession(db => db.copyTo(command));

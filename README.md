@@ -1,21 +1,18 @@
-# Postgres Database — Embedded PostgreSQL in TypeScript
+# Postgres Database
 
-Run SQL, PL/pgSQL and transactions in Node.js or a browser with a TypeScript port of PostgreSQL 19. Embed the database in your app or start a server for psql and PostgreSQL drivers.
+Embed PostgreSQL 19 in a Node.js app or a browser. This TypeScript port runs SQL, PL/pgSQL and transactions in your process. In Node.js, you can also start a server for `psql` and PostgreSQL drivers.
 
 Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
-Install the package in your project.
+Try an in-memory database in your Node.js project.
 
 ```sh
 npm install postgres-database
 ```
 
-Save the [embedded example](#embedded) as `users.mjs` in the same directory
-and run `node users.mjs`. The example creates
-an in-memory table, inserts two users in one statement, and prints `Ada Ben`.
-The JSON containment operator `@>` selects each user by their admin tag.
+Save the [embedded example](#embedded) as `users.mjs` and run `node users.mjs`. It inserts two users in one statement. The JSON containment operator `@>` finds Ada by her `admin: true` tag and Ben by `admin: false`. You’ll see `Ada Ben`.
 
 ## Embedded
 
@@ -45,12 +42,11 @@ try {
 }
 ```
 
-Use `Postgres.open('./data')` to keep the database between runs.
-Batch inserts with a multi-row statement or `db.copyFrom()` to share a round trip and commit across rows.
+To keep data between runs, open the database with `Postgres.open('./data')`. For bulk writes, use a multi-row insert or `db.copyFrom()`.
 
 ## Server
 
-Run `npx postgres-database ./pgdata --port 0` as a regular user. Connect with psql using the printed URL. The [server guide](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#server) covers configuration and client connections.
+As a regular user, run `npx postgres-database ./pgdata --port 0`. The server picks a free port and prints a URL you can pass to `psql`. The [server guide](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#server) covers configuration and client connections.
 
 ## Verify the row shape at runtime
 

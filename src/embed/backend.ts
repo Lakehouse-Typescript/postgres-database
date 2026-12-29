@@ -29,10 +29,10 @@ export class EngineBackend implements Backend {
     this.greeting = this.#session.start({ dataDir, database: o.database ?? 'postgres', settings }); if (this.#session.ended !== null) throw startupError(this.greeting) ?? new Error(`the database could not be opened${lines.reason ? `: ${lines.reason}` : ''}`);
   }
   get sessionEnded(): boolean { return this.#session.ended !== null; }
-  async send(messages: Uint8Array, scope?: string): Promise<Uint8Array> {
+  async send(messages: Uint8Array, scope?: string, more?: (reply: Uint8Array) => Uint8Array | null): Promise<Uint8Array> {
     if (this.#failed) throw new Error('the database is closed');
     try {
-      const out = this.#session.send(messages, scope);
+      const out = this.#session.send(messages, scope, more);
       if (this.#session.ended === null) this.#session.tidy(this.#limit);
       const later = this.afterwards?.();
       if (later) await later;

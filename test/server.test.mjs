@@ -109,6 +109,22 @@ test('changes of a large transaction', { skip: root && 'needs a user other than 
   } finally { await server.stop(); }
 });
 
+test('server help and version leave the engine cache untouched', async () => {
+  const cache = path.join(tmp, 'info-cache');
+  for (const [command, flag, expected] of [
+    ['postgres', '--help', /postgres -D/],
+    ['postgres', '--version', /^postgres \(PostgreSQL\) 19/],
+    ['postgres-database', '--version', /^postgres \(PostgreSQL\) 19/],
+  ]) {
+    const output = await new Promise((resolve, reject) => {
+      execFile(process.execPath, [bin(command), flag], { env: { ...process.env, POSTGRES_CACHE_DIR: cache } },
+        (error, stdout) => error ? reject(error) : resolve(stdout));
+    });
+    assert.match(output, expected);
+    assert.equal(fs.existsSync(cache), false);
+  }
+});
+
 test('the commands', { skip: root && 'needs a user other than root' }, async () => {
   const dir = path.join(tmp, 'b'); await initdb({ dataDir: dir, username: 'ann', walSegmentMb: 4, checksums: false }); const port = 20000 + (process.pid % 20000);
   const start = await run('pg_ctl', '-D', dir, '-l', path.join(tmp, 'log'), '-o', `-p ${port} -k ""`, '-w', 'start'); assert.equal(start.code, 0, start.err); assert.deepEqual(await query(port, 'show data_checksums', 'ann'), [['off']]);

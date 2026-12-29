@@ -26,13 +26,26 @@ Options:
   -?, --help                show this help
   -V, --version             show the version
 
-initdb, pg_ctl and postgres are the commands of the original.
+Example:
+  postgres-database --port=0 ./pgdata
+
+Use initdb, pg_ctl and postgres to manage a cluster in separate steps.
 `;
 const OPTIONS = { port: { type: 'string', short: 'p' }, host: { type: 'string', short: 'h' }, 'socket-dir': { type: 'string', short: 'k' }, username: { type: 'string', short: 'U' }, password: { type: 'string' }, set: { type: 'string', short: 'c', multiple: true }, help: { type: 'boolean', short: '?' }, version: { type: 'boolean', short: 'V' } } as const;
 
 export async function serveMain(p: Program, argv: string[]): Promise<number> {
   try {
-    const { values: v, positionals } = parseOptions(argv, OPTIONS); if (v.help) { process.stdout.write(USAGE); return 0; } if (v.version) return postgresMain(p, ['--version']); if (positionals.length > 1) throw new Error(`too many arguments: "${positionals[1]}"`);
+    let parsed;
+    try {
+      parsed = parseOptions(argv, OPTIONS);
+      if (parsed.positionals.length > 1) throw new Error(`too many arguments: "${parsed.positionals[1]}"`);
+    } catch (error) {
+      process.stderr.write(`postgres-database: error: ${error instanceof Error ? error.message : String(error)}\nTry "postgres-database --help" for more information.\n`);
+      return 1;
+    }
+    const { values: v, positionals } = parsed;
+    if (v.help) { process.stdout.write(USAGE); return 0; }
+    if (v.version) return postgresMain(p, ['--version']);
     const dir = path.resolve(positionals[0] ?? 'pgdata'), host = v.host ?? 'localhost', user = v.username ?? 'postgres';
     const port = v.port === '0' ? String(await freePort(host)) : v.port ?? '5432';
     if (!fs.existsSync(path.join(dir, 'PG_VERSION'))) {

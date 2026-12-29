@@ -185,8 +185,10 @@ Other options:
   -V, --version             output version information, then exit
   -?, --help                show this help, then exit
 
-If the data directory is not specified, the environment variable PGDATA
-is used.
+The data directory defaults to the value of PGDATA.
+
+Example:
+  initdb -D ./pgdata -U postgres
 `;
 
 /** Ask for a password without showing it. */

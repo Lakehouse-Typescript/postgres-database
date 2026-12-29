@@ -473,6 +473,8 @@ function throughText(out: any, into: any, value: any, isnull: boolean): any {
 /** Functions by source text. The names of the parameters follow from it. */
 const made = new Map<string, (...values: any[]) => any>();
 const MANY = 1000;
+// Optional Node instrumentation. Publish only cache outcomes, never query text.
+const compileChannel = (globalThis as any).process?.getBuiltinModule?.('node:diagnostics_channel')?.channel('postgres-database.compile');
 let allowed = true;
 /** An expression is compiled when it runs for this time. */
 export let compileAfter = Number((globalThis as any).process?.env?.POSTGRES_COMPILE_AFTER ?? 1000);
@@ -481,6 +483,7 @@ export let compileAfter = Number((globalThis as any).process?.env?.POSTGRES_COMP
 export function compileText(names: string[], values: any[], text: string): any {
   if (!allowed) return null;
   let make = made.get(text);
+  const hit = make !== undefined;
   if (make === undefined) {
     try {
       make = new Function(...names, text) as any;
@@ -492,6 +495,7 @@ export function compileText(names: string[], values: any[], text: string): any {
     if (made.size >= MANY) made.delete(made.keys().next().value!);
     made.set(text, make!);
   }
+  if (compileChannel?.hasSubscribers) compileChannel.publish({ hit });
   return make!(...values);
 }
 

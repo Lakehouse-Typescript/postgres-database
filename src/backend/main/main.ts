@@ -23,11 +23,12 @@ import { set_MyProcPid } from '../utils/init/globals.ts';
 import { GucInfoMain } from '../utils/misc/help_config.ts';
 import { save_ps_display_args } from '../utils/misc/ps_status.ts';
 import { MemoryContextInit } from '../utils/mmgr/mcxt.ts';
+import { postgresHelp, postgresVersion } from '../../common/postgres-help.ts';
 import { get_user_name_or_exit } from '../../common/username.ts';
 import { DISPATCH_BOOT, DISPATCH_CHECK, DISPATCH_DESCRIBE_CONFIG, DISPATCH_FORKCHILD, DISPATCH_POSTMASTER, DISPATCH_SINGLE } from '../../include/postmaster/postmaster.ts';
 import { LC_COLLATE, LC_CTYPE, LC_MESSAGES, LC_MONETARY, LC_NUMERIC, LC_TIME } from '../../include/system.ts';
 import { get_progname } from '../../port/path.ts';
-import { $, Arr, Ptr } from '../../runtime/c.ts';
+import { $, Arr, cstring, Ptr } from '../../runtime/c.ts';
 import { elog } from '../../runtime/error.ts';
 import { strcmp, strdup, strlen, strncmp } from '../../runtime/libc.ts';
 import { abort, exit, getpid } from '../../runtime/process.ts';
@@ -107,7 +108,7 @@ export function main(argc: number, argv: Arr<Ptr>): number {
       exit(0);
     }
     if (strcmp(argv[1], $("--version")) === 0 || strcmp(argv[1], $("-V")) === 0) {
-      fputs($("postgres (PostgreSQL) 19.0\n"), stdout);
+      fputs($(postgresVersion), stdout);
       exit(0);
     }
     // In addition to the above, we allow "--describe-config" and "-C var"
@@ -219,49 +220,7 @@ export function init_locale(categoryname: Ptr, category: number, locale: Ptr): v
  * Messages emitted in write_console() do not exhibit this problem.
  */
 export function help(progname: Ptr): void {
-  pg_printf("%s is the PostgreSQL server.\n\n", progname);
-  pg_printf("Usage:\n  %s [OPTION]...\n\n", progname);
-  pg_printf("Options:\n");
-  pg_printf("  -B NBUFFERS        number of shared buffers\n");
-  pg_printf("  -c NAME=VALUE      set run-time parameter\n");
-  pg_printf("  -C NAME            print value of run-time parameter, then exit\n");
-  pg_printf("  -d 1-5             debugging level\n");
-  pg_printf("  -D DATADIR         database directory\n");
-  pg_printf("  -e                 use European date input format (DMY)\n");
-  pg_printf("  -F                 turn fsync off\n");
-  pg_printf("  -h HOSTNAME        host name or IP address to listen on\n");
-  pg_printf("  -i                 enable TCP/IP connections (deprecated)\n");
-  pg_printf("  -k DIRECTORY       Unix-domain socket location\n");
-  pg_printf("  -l                 enable SSL connections\n");
-  pg_printf("  -N MAX-CONNECT     maximum number of allowed connections\n");
-  pg_printf("  -p PORT            port number to listen on\n");
-  pg_printf("  -s                 show statistics after each query\n");
-  pg_printf("  -S WORK-MEM        set amount of memory for sorts (in kB)\n");
-  pg_printf("  -V, --version      output version information, then exit\n");
-  pg_printf("  --NAME=VALUE       set run-time parameter\n");
-  pg_printf("  --describe-config  describe configuration parameters, then exit\n");
-  pg_printf("  -?, --help         show this help, then exit\n");
-  pg_printf("\nDeveloper options:\n");
-  pg_printf("  -f s|i|o|b|t|n|m|h forbid use of some plan types\n");
-  pg_printf("  -O                 allow system table structure changes\n");
-  pg_printf("  -P                 disable system indexes\n");
-  pg_printf("  -t pa|pl|ex        show timings after each query\n");
-  pg_printf("  -T                 send SIGABRT to all backend processes if one dies\n");
-  pg_printf("  -W NUM             wait NUM seconds to allow attach from a debugger\n");
-  pg_printf("\nOptions for single-user mode:\n");
-  pg_printf("  --single           selects single-user mode (must be first argument)\n");
-  pg_printf("  DBNAME             database name (defaults to user name)\n");
-  pg_printf("  -d 0-5             override debugging level\n");
-  pg_printf("  -E                 echo statement before execution\n");
-  pg_printf("  -j                 do not use newline as interactive query delimiter\n");
-  pg_printf("  -r FILENAME        send stdout and stderr to given file\n");
-  pg_printf("\nOptions for bootstrapping mode:\n");
-  pg_printf("  --boot             selects bootstrapping mode (must be first argument)\n");
-  pg_printf("  --check            selects check mode (must be first argument)\n");
-  pg_printf("  DBNAME             database name (mandatory argument in bootstrapping mode)\n");
-  pg_printf("  -r FILENAME        send stdout and stderr to given file\n");
-  pg_printf("\nPlease read the documentation for the complete list of run-time\nconfiguration settings and how to set them on the command line or in\nthe configuration file.\n\nReport bugs to <%s>.\n", "pgsql-bugs@lists.postgresql.org");
-  pg_printf("%s home page: <%s>\n", "PostgreSQL", "https://www.postgresql.org/");
+  pg_printf("%s", postgresHelp(cstring(progname)));
 }
 
 export function check_root(progname: Ptr): void {

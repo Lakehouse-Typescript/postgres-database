@@ -50,6 +50,9 @@ Shutdown modes are:
 
 Allowed signal names for kill:
   ABRT HUP INT KILL QUIT TERM USR1 USR2
+
+Example:
+  pg_ctl status -D ./pgdata
 `;
 
 /** Leaves the program with this message and exit code. */

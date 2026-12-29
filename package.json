@@ -74,6 +74,7 @@
     "prepack": "npm run build",
     "build": "node tools/build.ts",
     "check": "tsc -p .",
+    "bench:compile": "node tools/profile/compile.mjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test test/integration/browser.test.mjs",
     "test:recovery": "node --test test/integration/recovery.test.mjs",

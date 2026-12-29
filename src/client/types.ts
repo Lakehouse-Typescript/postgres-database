@@ -85,10 +85,12 @@ function arrayText(values: readonly any[], item: Serializer, separator: string):
 /** A value as the database reads it for a parameter of this type. */
 export function serialize(v: any, type: number, own: Record<number, Serializer>): string | Uint8Array | null {
   if (v === null || v === undefined) return null; if (own[type]) return own[type](v); if (typeof v === 'string') return v; if (type === types.json || type === types.jsonb) return JSON.stringify(v) ?? null;
+  if ((type === types.float4 || type === types.float8) && Object.is(v, -0)) return '-0';
   if (v instanceof ArrayBuffer) v = new Uint8Array(v); if (v instanceof Uint8Array) return type === types.bytea ? v : plain(v); if (typeof v === 'function' || typeof v === 'symbol') throw new TypeError(`a ${typeof v} cannot be a value in the database`);
   if (Array.isArray(v)) {
     const e = elementOf[type];
-    const item = own[e] ?? (e === types.json || e === types.jsonb ? (x: any) => typeof x === 'string' ? x : JSON.stringify(x) : plain);
+    // Array elements use the same type-specific conversion as scalar parameters.
+    const item = e === undefined ? plain : (x: any) => serialize(x, e, own);
     return arrayText(v, item, delimiter(type));
   }
   return plain(v);

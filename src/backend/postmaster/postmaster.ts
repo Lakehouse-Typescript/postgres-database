@@ -638,7 +638,7 @@ export function PostmasterMain(argc: number, argv: Arr<Ptr>): never {
           ParseLongOption(optctx.optarg, name, value);
           if (value[0] === null) {
             if (opt === 45 /* '-' */) {
-              throw ereport(21, $c, 642, 'PostmasterMain')(errcode(16801924), errmsg("--%s requires a value", optctx.optarg));
+              throw ereport(21, $c, 642, 'PostmasterMain')(errcode(16801924), errmsg("--%s requires a value", optctx.optarg), errhint("Use --NAME=VALUE for server settings. Try \"postgres --help\" for more information."));
             } else {
               throw ereport(21, $c, 647, 'PostmasterMain')(errcode(16801924), errmsg("-c %s requires a value", optctx.optarg));
             }

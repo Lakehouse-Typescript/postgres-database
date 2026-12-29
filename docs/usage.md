@@ -73,6 +73,11 @@ await db.query('select 1, 2', [], { array: true });       // rows as arrays
 Each `query()` accepts up to 65,535 parameters. For larger batches, split the
 rows across statements in a transaction or use `copyFrom()`.
 
+Queries capture ordinary arrays, plain records, dates, `Uint8Array`, Node
+buffers and `ArrayBuffer` values at submission. You can reuse them while
+a statement waits. Custom classes and records with a `toJSON()` method
+keep their identity for serializers. Keep them stable until the query finishes.
+
 A statement can be stopped with a signal when the database runs in a worker:
 
 ```js
@@ -170,6 +175,8 @@ Call `db.listen()` and its stop function between transactions. Each registration
 has its own stop function, even when several registrations use the same callback.
 
 `copyFrom()` accepts text, bytes, or an iterable of text or byte chunks.
+You can reuse a byte buffer or array of chunks immediately after submitting it.
+Generators supply their chunks when the command reaches the front of the queue.
 Consecutive strings can split a Unicode character across chunks.
 The database reserves the copy’s place in the queue as soon as the call starts.
 It buffers the input before sending it to PostgreSQL, so the producer can reuse
