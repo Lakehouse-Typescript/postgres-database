@@ -2,7 +2,7 @@
 
 Embed PostgreSQL 19 in a Node.js app or a browser. This TypeScript port runs SQL, PL/pgSQL and transactions in your process. In Node.js, you can also start a server for `psql` and PostgreSQL drivers.
 
-Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
@@ -55,3 +55,9 @@ As a regular user, run `npx postgres-database ./pgdata --port 0`. The server pic
 [Browser and IndexedDB](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#in-the-browser) · [Query API](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#queries) · [Snapshots and incremental checkpoints](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md#notifications-copies-and-snapshots) · [How the port works](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/porting.md) · [Verification](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/verification.md)
 
 Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association of Canada.
+
+## Command line
+
+Use `npx postgres-database --help` for options and `npx postgres-database --version` to check the installed version.
+
+Use `--port=0` to let the operating system choose a free port for a server. The [wire client example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/postgres-local.md) binds `41` as a parameter, reads `42` and closes the temporary database.
