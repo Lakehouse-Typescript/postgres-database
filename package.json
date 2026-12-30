@@ -78,12 +78,16 @@
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test test/integration/browser.test.mjs",
     "test:recovery": "node --test test/integration/recovery.test.mjs",
-    "test:regress": "node test/integration/regress.mjs"
+    "test:regress": "node test/integration/regress.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "devDependencies": {
     "@types/node": ">=22",
     "acorn": ">=8",
     "esbuild": ">=0.20",
+    "oxlint": ">=1.95.0",
     "playwright-core": ">=1.45",
     "typescript": ">=5.9"
   }
