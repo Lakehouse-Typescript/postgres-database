@@ -2,7 +2,7 @@
 
 Embed PostgreSQL 19 in a Node.js app or a browser. This TypeScript port runs SQL, PL/pgSQL and transactions in your process. In Node.js, you can also start a server for `psql` and PostgreSQL drivers.
 
-Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
@@ -61,3 +61,15 @@ Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association o
 Use `npx postgres-database --help` for options and `npx postgres-database --version` to check the installed version.
 
 Use `--port=0` to let the operating system choose a free port for a server. The [wire client example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/postgres-local.md) binds `41` as a parameter, reads `42` and closes the temporary database.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The installed `postgres-database` command reports its compatibility version.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/postgres-database" --version
+```

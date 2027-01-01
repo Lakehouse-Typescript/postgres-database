@@ -29,7 +29,7 @@ export interface Backend {
 /** How the session begins. */
 export interface SessionSettings { /** Database to connect to. Default: postgres. */ database?: string; /** Server settings, as in postgresql.conf. */ settings?: Record<string, string | number | boolean> }
 
-type CopyInput = string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>;
+export type CopyInput = string | Uint8Array | Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>;
 export type Row = Record<string, any>;
 export interface Field { name: string; /** Type number, see `types`. */ type: number; /** Table and column the values come from, or 0. */ table: number; column: number; modifier: number }
 export interface Result<T = Row> { rows: T[]; fields: Field[]; /** Rows returned or changed. */ rowCount: number; /** What ran, such as INSERT or CREATE TABLE. */ command: string }
