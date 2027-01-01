@@ -25,7 +25,7 @@ npm run check && npm run build
 | `expr.ts`, `stmt.ts`, `emit.ts` | Write expressions, statements and modules |
 | `fast.ts` | Hand-written bodies for the functions that run most often |
 
-Change the generator or `config.ts`, not the files it writes. `src/runtime`,
+Make changes in the generator or `config.ts` and regenerate the output. `src/runtime`,
 `src/engine`, `src/node`, `src/embed`, `src/client`, `src/initdb` and `src/test` are
 written by hand.
 
@@ -74,7 +74,7 @@ function and either `body`, which takes the place of the translated body, or `fi
 which goes in front of it: a check for the common case that returns early, with the
 translation behind it for everything else. `{{Struct.field}}` becomes the offset of a
 field and `{{Struct}}` a size, so these bodies follow the C declarations. `PATCHES` in
-`config.ts` changes single passages; the generator reports an entry that no longer fits.
+`config.ts` changes individual passages. The generator highlights entries that need an update.
 
 The larger ones are in `src/runtime`: `tuple.ts` (forming tuples), `number.ts` and
 `sums.ts` (numeric), `clock.ts` (dates and times), `text.ts`, `hash.ts` and `sort.ts`.
@@ -105,8 +105,8 @@ out of a table's rows, `writer.ts` for putting them together.
 
 The environment variable `POSTGRES_COMPILE_AFTER` sets the number of runs. With 1 every
 expression is compiled at once, which the regression tests are run with too. With 0
-expressions stay interpreted, which helps to tell the two apart. Where a page's rules
-allow no code from text, the interpreter does all the work.
+expressions stay interpreted, which helps to tell the two apart. Pages that restrict dynamic code generation
+run every expression through the interpreter.
 
 ## Processes
 
