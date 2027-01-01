@@ -1,6 +1,6 @@
 # Postgres Database features
 
-[Quick start](README.md#quick-start) · [postgres-database](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](docs/usage.md)
 
 ## Embed PostgreSQL
 

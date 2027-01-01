@@ -183,7 +183,7 @@ Less commonly used options:
 
 Other options:
   -V, --version             output version information, then exit
-  -?, --help                show this help, then exit
+  -?, --help                Show this help, then exit
 
 The data directory defaults to the value of PGDATA.
 

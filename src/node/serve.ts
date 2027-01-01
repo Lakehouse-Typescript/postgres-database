@@ -23,7 +23,7 @@ Options:
       --password=PASSWORD   password of the superuser of a new data folder;
                             connections then have to log in
   -c, --set NAME=VALUE      server setting, as in postgresql.conf
-  -?, --help                show this help
+  -?, --help                Show this help
   -V, --version             show the version
 
 Example:

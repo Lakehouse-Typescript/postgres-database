@@ -1,5 +1,7 @@
 # Verifying persistence and compatibility
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 Run these checks locally as a regular user. Each run uses fresh temporary
 databases. The native server and the TypeScript regression server listen on
 private Unix sockets.

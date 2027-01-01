@@ -1,5 +1,9 @@
 # How the port works
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[Steps](#steps) · [How C values look](#how-c-values-look) · [Fast paths](#fast-paths) · [Compiled expressions](#compiled-expressions) · [Processes](#processes) · [The built engine](#the-built-engine) · [Finding out more](#finding-out-more)
+
 The server is a translation of the C sources of PostgreSQL 19 (tag `REL_19_0`)
 into typed TypeScript, made by the tools in `tools/port` and running on a runtime
 written by hand. File names, function names and comments are those of the original,

@@ -28,7 +28,7 @@ Options:
   -V, --version      output version information, then exit
   --NAME=VALUE       set run-time parameter
   --describe-config  describe configuration parameters, then exit
-  -?, --help         show this help, then exit
+  -?, --help         Show this help, then exit
 
 Example:
   postgres -D ./pgdata -p 5433

@@ -2,7 +2,7 @@
 
 Embed PostgreSQL 19 in a Node.js app or a browser. This TypeScript port runs SQL, PL/pgSQL and transactions in your process. In Node.js, you can also start a server for `psql` and PostgreSQL drivers.
 
-Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 20+ · [`postgres-database` on npm](https://www.npmjs.com/package/postgres-database) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/postgres-database/blob/main/docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
@@ -58,11 +58,28 @@ Postgres and PostgreSQL are trademarks of the PostgreSQL Community Association o
 
 ## Command line
 
-Use `npx postgres-database --help` for options and `npx postgres-database --version` to check the installed version.
+Run `npx postgres-database --help` to see available options. Run `npx postgres-database --version` to check the installed version.
 
 Use `--port=0` to let the operating system choose a free port for a server. The [wire client example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/postgres-local.md) binds `41` as a parameter, reads `42` and closes the temporary database.
 
+## Run the example locally
+
+After installing dependencies, run `npm run demo` from the repository root to try the [local example](examples/quickstart.mjs). The two tag lookups print `Ada Ben`.
+
 ## Install from source
+
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `postgres-database`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+Run `npm run` to list the other tools. For example, `npm run --silent cli:postgres -- --help` shows the options for `postgres`.
+
+### Test the npm archive
 
 From the repository root, install this checkout in a temporary project. The installed `postgres-database` command reports its compatibility version.
 

@@ -1,6 +1,8 @@
 # PostgreSQL storage, queries and server setup
 
-[Quick start](../README.md) · [Embedded database](#embedded-database) · [Server](#server) · [What is inside](#what-is-inside) · [Building](#building) · [Verify the row shape at runtime](#verify-the-row-shape-at-runtime)
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
+[Embedded database](#embedded-database) · [Server](#server) · [What is inside](#what-is-inside) · [Building](#building) · [Verify the row shape at runtime](#verify-the-row-shape-at-runtime)
 
 ## Embedded database
 

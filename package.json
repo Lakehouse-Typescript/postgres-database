@@ -62,6 +62,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "docs/*.md",
     "bin",
     "dist",
     "share",
@@ -71,6 +72,11 @@
     "FEATURES.md"
   ],
   "scripts": {
+    "demo": "npm run build && node examples/quickstart.mjs",
+    "cli": "node bin/postgres-database.mjs",
+    "cli:postgres": "node bin/postgres.mjs",
+    "cli:initdb": "node bin/initdb.mjs",
+    "cli:pg_ctl": "node bin/pg_ctl.mjs",
     "prepack": "npm run build",
     "build": "node tools/build.ts",
     "check": "tsc -p .",

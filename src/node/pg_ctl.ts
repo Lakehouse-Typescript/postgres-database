@@ -32,7 +32,7 @@ Common options:
   -V, --version          output version information, then exit
   -w, --wait             wait until operation completes (default)
   -W, --no-wait          do not wait until operation completes
-  -?, --help             show this help, then exit
+  -?, --help             Show this help, then exit
 If the -D option is omitted, the environment variable PGDATA is used.
 
 Options for start or restart:
