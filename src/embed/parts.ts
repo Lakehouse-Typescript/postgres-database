@@ -1,20 +1,50 @@
-// The built engine is a few files, see tools/split.ts. Each has a function; the
-// first makes the engine and calls the others when it needs them.
-
-export type Engine = typeof import('../engine.ts') & { /** Load a part now instead of when it is needed: 1 has what sessions use. */ load(part: number): void; /** Start again, as fresh as a new one: nothing of the last run is left but compiled code. */ reset(): void };
+// Part zero starts an engine. The other parts supply the functions it needs on demand.
+export type EnginePart = (...args: any[]) => void;
+export type Engine = typeof import('../engine.ts') & {
+  /** Load a part now. Part 1 contains the common session functions. */
+  load(part: number): void;
+  /** Start a new session with the compiled code from the previous one. */
+  reset(): void;
+};
 
 /** A fresh engine, with state of its own. */
-export function fresh(part: (k: number) => (...a: any[]) => void): Engine {
-  const module: any = { exports: {} }; part(0)(module, part); for (const f of ['load', 'reset']) Object.defineProperty(module.exports, f, { value: module[f] }); return module.exports;
+export function fresh(part: (k: number) => EnginePart): Engine {
+  const module: { exports: Partial<Engine>; load?: Engine['load']; reset?: Engine['reset'] } = { exports: {} };
+  part(0)(module, part);
+  for (const key of ['load', 'reset'] as const) {
+    Object.defineProperty(module.exports, key, { value: module[key] });
+  }
+  return module.exports as Engine;
 }
 
-/** Engines whose database was closed, for the next one: they start quickly and their code is compiled. */
+interface IdleEngine {
+  engine: Engine;
+  source?: string;
+  ready: boolean;
+}
+
+/** Reuse compiled code only for databases opened from the same assets. */
 export class Spare {
-  readonly #used: Engine[] = []; readonly #ready: Engine[] = [];
-  take(): Engine | undefined { const e = this.#used.pop(); if (!e) return this.#ready.pop(); e.reset(); return e; }
-  /** Takes an engine back. What it holds goes as soon as there is a moment, not while somebody waits for the end of `close()`. */
-  give(e: Engine): void {
-    if (this.#used.length + this.#ready.length >= 4) return; this.#used.push(e);
-    const t: any = setTimeout(() => { const i = this.#used.indexOf(e); if (i < 0) return; this.#used.splice(i, 1); e.reset(); this.#ready.push(e); }, 0); t?.unref?.();
+  readonly #idle: IdleEngine[] = [];
+
+  take(source?: string): Engine | undefined {
+    const index = this.#idle.findLastIndex((item) => item.source === source);
+    if (index < 0) return undefined;
+    const [item] = this.#idle.splice(index, 1);
+    if (!item.ready) item.engine.reset();
+    return item.engine;
+  }
+
+  give(engine: Engine, source?: string): void {
+    if (this.#idle.length >= 4) return;
+    const item = { engine, source, ready: false };
+    this.#idle.push(item);
+    // Reset off the close path. A quick reopen may already have taken this entry.
+    const timer = setTimeout(() => {
+      if (!this.#idle.includes(item)) return;
+      engine.reset();
+      item.ready = true;
+    }, 0);
+    if (typeof timer === 'object') timer.unref?.();
   }
 }

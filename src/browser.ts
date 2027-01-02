@@ -2,8 +2,8 @@
 // The package in a browser: databases in memory or in IndexedDB, in the page
 // itself or in a worker.
 import { Database, type Backend, type ClientOptions, type SessionSettings } from './client/client.ts';
-import { openInMemory, type Assets, type Engine } from './embed/backend.ts';
-import { Spare, fresh } from './embed/parts.ts';
+import { openInMemory, type Assets } from './embed/backend.ts';
+import { browserEngine, releaseBrowserEngine } from './browser-engine.ts';
 import { RemoteBackend, type Port } from './embed/pipe.ts';
 import { IndexedDbStore } from './embed/store.ts';
 import { SharedDatabase } from './embed/shared.ts';
@@ -32,17 +32,8 @@ const random = (b: Uint8Array): void => { crypto.getRandomValues(b as Uint8Array
 async function asset(name: 'share.bin' | 'template.bin', base?: string): Promise<Uint8Array> {
   const url = base ? new URL(name, base) : name === 'share.bin' ? new URL('./share.bin', import.meta.url) : new URL('./template.bin', import.meta.url); const r = await fetch(url); if (!r.ok) throw new Error(`could not load ${url}: ${r.status} ${r.statusText}`); return new Uint8Array(await r.arrayBuffer());
 }
-/** Written out for the sake of bundlers. */
-const PARTS = [() => import('./engine-0.mjs' as string), () => import('./engine-1.mjs' as string), () => import('./engine-2.mjs' as string), () => import('./engine-3.mjs' as string), () => import('./engine-4.mjs' as string), () => import('./engine-5.mjs' as string), () => import('./engine-6.mjs' as string), () => import('./engine-7.mjs' as string), () => import('./engine-8.mjs' as string), () => import('./engine-9.mjs' as string)];
-const spare = new Spare();
-async function engine(base?: string): Promise<Engine> {
-  const key = Symbol.for('postgres.engine'), g = globalThis as any, from = (k: number) => import(/* @vite-ignore */ /* webpackIgnore: true */ new URL(`engine-${k}.mjs`, base).href);
-  // the engine can't wait for a file when it finds that it needs a part, so all are there from the start
-  await Promise.all(base ? PARTS.map((_p, k) => g[key]?.[k] ?? from(k)) : PARTS.map((p, k) => g[key]?.[k] ?? p()));
-  return spare.take() ?? fresh((k) => g[key][k]);
-}
 
-const assets = (base?: string): Assets => ({ engine: () => engine(base), share: () => asset('share.bin', base), template: () => asset('template.bin', base) });
+const assets = (base?: string): Assets => ({ engine: () => browserEngine(base), share: () => asset('share.bin', base), template: () => asset('template.bin', base) });
 const placeOf = (where: string): string | null => { if (where === 'memory://') return null; const m = /^idb:\/\/(.+)$/.exec(where); if (!m) throw new TypeError(`"${where}" is no place for a database: use memory:// or idb://name`); return m[1]; };
 
 /** Open a database in this thread. */
@@ -50,7 +41,7 @@ export async function openHere(o: Remote, onLog?: (line: string) => void, signal
   const name = placeOf(o.where);
   const store = name === null ? null : await IndexedDbStore.open(name, o.durability, o.waitForLock ? { signal } : undefined);
   const b = await openInMemory(assets(o.assets), { ...o, onLog, random, pid: 1 }, store), closed = b.closed;
-  b.closed = async () => { await closed?.(); spare.give(b.engine); };
+  b.closed = async () => { await closed?.(); releaseBrowserEngine(b.engine, o.assets); };
   return b;
 }
 

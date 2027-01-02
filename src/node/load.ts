@@ -49,12 +49,22 @@ function readShared(file: string): SharedArrayBuffer {
   const fd = fs.openSync(file, 'r');
   try { const n = fs.fstatSync(fd).size, b = new SharedArrayBuffer(n), u = new Uint8Array(b); for (let at = 0; at < n; ) { const k = fs.readSync(fd, u, at, n - at, at); if (k === 0) throw new Error(`${file} got shorter`); at += k; } return b; } finally { fs.closeSync(fd); }
 }
-/** As a module, a file puts its part into a global list; compiled as a script, which can keep its code, its value is the part. */
+// The build emits one default export per file. Node evaluates its expression as a
+// script so each engine has its own functions while V8 can share compiled code.
+export const partExport = 'export default ';
+export function compilePart(source: string, filename: string, cachedData?: Buffer): vm.Script {
+  if (!source.startsWith(partExport)) throw new Error(`Invalid engine part: ${filename}`);
+  const expression = source.slice(partExport.length).trimEnd().replace(/;$/, '');
+  return new vm.Script(`(${expression})`, { filename, cachedData });
+}
+
 export function loadEngine(e: EngineSource): EngineFile {
   const done: { script: vm.Script; known: number }[] = [];
   const part = (k: number) => (done[k] ??= (() => {
-    const p = e.parts[k]; let kept: Buffer | undefined; try { kept = p.cache === null ? undefined : fs.readFileSync(p.cache); if (p.cache !== null) touch(p.cache); } catch { /* the first run has none */ }
-    const script = new vm.Script(Buffer.from(p.text).toString('latin1'), { filename: p.file, cachedData: kept }); return { script, known: kept && !script.cachedDataRejected ? kept.length : 0 };
+    const p = e.parts[k];
+    if (!p) throw new Error(`Missing engine part: engine-${k}.mjs`);
+    let kept: Buffer | undefined; try { kept = p.cache === null ? undefined : fs.readFileSync(p.cache); if (p.cache !== null) touch(p.cache); } catch { /* the first run has none */ }
+    const script = compilePart(Buffer.from(p.text).toString('latin1'), p.file, kept); return { script, known: kept && !script.cachedDataRejected ? kept.length : 0 };
   })());
   return {
     // the script runs once for each engine: with functions of its own an engine sees objects of its own classes only, which is what fast code needs

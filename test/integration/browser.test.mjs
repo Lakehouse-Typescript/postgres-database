@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -261,4 +261,41 @@ test('queued shared calls honor abort and close in both the page and a dedicated
     await assert.rejects(second.evaluate(() => shared.query('SELECT 3')), /closed/);
   }
   await first.evaluate(async () => { await db.close(); await Postgres.delete('idb://busy'); });
+});
+
+test('each asset directory supplies its own engine, including after a warm reopen', async t => {
+  const context = await setup(t);
+  const page = await newPage(context);
+  await page.route('http://localhost/alternate/**', async route => {
+    const file = new URL(route.request().url()).pathname.split('/').pop();
+    if (file.endsWith('.bin')) {
+      return route.fulfill({ body: await readFile(new URL('../../dist/' + file, import.meta.url)) });
+    }
+    const body = `import build from '/${file}';
+      export default (...args) => { window.usedParts.push('${file}'); return build(...args); };`;
+    return route.fulfill({ contentType: 'text/javascript', body });
+  });
+  const result = await page.evaluate(async () => {
+    window.usedParts = [];
+    async function open(assets) {
+      const db = await Postgres.open('memory://', { assets });
+      try {
+        const { rows } = await db.query("select to_regclass('state') as previous");
+        await db.exec('create table state (n int)');
+        return rows[0].previous;
+      } finally { await db.close(); }
+    }
+    const previous = [];
+    for (const assets of [undefined, '/alternate/', undefined, '/alternate/']) previous.push(await open(assets));
+    return { previous, boots: window.usedParts.filter(file => file === 'engine-0.mjs').length,
+      global: Symbol.for('postgres.engine') in globalThis };
+  });
+  assert.deepEqual(result, { previous: [null, null, null, null], boots: 1, global: false });
+});
+
+test('opening a database identifies an incompatible engine file before the first query', async t => {
+  const page = await newPage(await setup(t));
+  await page.route('http://localhost/engine-9.mjs', route =>
+    route.fulfill({ contentType: 'text/javascript', body: 'export const legacy = true;' }));
+  await assert.rejects(page.evaluate(() => Postgres.open('memory://')), /Invalid engine part: engine-9\.mjs/);
 });
