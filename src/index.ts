@@ -3,14 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
 import { Database, type Backend, type ClientOptions, type SessionSettings } from './client/client.ts';
-import { RemoteBackend, type Port } from './embed/pipe.ts';
 import { freePort, waitForAddress } from './node/address.ts';
-import { holdLock, openHere, type Place } from './node/embedded.ts';
+import { openHere, type Place } from './node/embedded.ts';
 import { initdb as makeFolder, type Program } from './node/initdb.ts';
 import type { InitdbOptions } from './node/types.ts';
-import { workerArgs } from './node/load.ts';
+import { openInWorker } from './node/open-worker.ts';
 import { NodeServer } from './node/server.ts';
 export * from './client/index.ts';
 export type { InitdbOptions } from './node/types.ts';
@@ -32,10 +30,18 @@ export class Postgres extends Database {
   private constructor(b: Backend, o: OpenOptions) { super(b, o); }
   /** Open a database in memory, or in a data folder. A new one is made when there is none. */
   static async open(where: string | URL = 'memory://', options: OpenOptions = {}): Promise<Postgres> {
-    const { load, worker, database, settings, onLog } = options, place: Place = { dist, program: program.program, dataDir: where === 'memory://' ? null : where instanceof URL || where.startsWith('file:') ? fileURLToPath(where) : path.resolve(where), database, settings, load: load && (await bytesOf(load)) };
-    if (typeof where === 'string' && /^[a-z]{2,}:\/\//.test(where) && !/^(memory|file):/.test(where)) throw new TypeError(`"${where}" is no place for a database on Node.js: use memory:// or a folder`); if (!worker) return new Postgres(await openHere(place, onLog), options);
-    const w = new Worker(path.join(dist, 'worker-node.mjs'), { execArgv: workerArgs(), resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: 8192 } });
-    const port: Port = { post: (m, move) => w.postMessage(m, (move ?? []) as any[]), listen: (f, failed) => { w.on('message', (m) => { if (m.log !== undefined) onLog?.(m.log); else f(m); }); w.on('error', failed); w.on('exit', () => failed(new Error('the database is closed'))); }, end: () => { void w.terminate(); } }; const backend = await RemoteBackend.open(port, { ...place, log: onLog !== undefined }); if (place.dataDir !== null) w.on('exit', holdLock(place.dataDir)); return new Postgres(backend, options);
+    if (typeof where === 'string' && /^[a-z]{2,}:\/\//.test(where) && !/^(memory|file):/.test(where)) {
+      throw new TypeError(`"${where}" is no place for a database on Node.js: use memory:// or a folder`);
+    }
+    const { load, worker, database, settings, onLog } = options;
+    const dataDir = where === 'memory://' ? null
+      : where instanceof URL || where.startsWith('file:') ? fileURLToPath(where) : path.resolve(where);
+    const place: Place = {
+      dist, program: program.program, dataDir, database, settings,
+      load: load && (await bytesOf(load)),
+    };
+    const open = worker ? openInWorker : openHere;
+    return new Postgres(await open(place, onLog), options);
   }
 }
 

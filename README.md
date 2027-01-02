@@ -1,4 +1,4 @@
-# Postgres Database
+# Postgres Database - Embed PostgreSQL in Node.js and browsers
 
 Embed PostgreSQL 19 in a Node.js app or a browser. This TypeScript port runs SQL, PL/pgSQL and transactions in your process. In Node.js, you can also start a server for `psql` and PostgreSQL drivers.
 
