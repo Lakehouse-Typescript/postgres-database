@@ -8,35 +8,37 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { gzipSync } from 'node:zlib';
-import { build, transform, type BuildOptions } from 'esbuild';
 import { DATA, HOME } from '../src/embed/backend.ts';
 import { MemoryFiles } from '../src/embed/memfiles.ts';
-import { fresh } from '../src/embed/parts.ts';
 import { pack } from '../src/embed/pack.ts';
-import { instrument, read, split } from './split.ts';
 
-const root = path.resolve(import.meta.dirname, '..'), dist = path.join(root, 'dist'), at = (p: string) => path.join(root, p), test = process.argv.includes('--test'), plain = process.argv.includes('--plain');
-const common: BuildOptions = { bundle: true, define: { TESTING: String(test) }, target: 'es2022', logLevel: 'warning', legalComments: 'none', absWorkingDir: root };
+const root = path.resolve(import.meta.dirname, '..'), dist = path.join(root, 'dist'), at = (p: string) => path.join(root, p);
 fs.mkdirSync(dist, { recursive: true });
 
-// the engine in parts, see split.ts
-const whole = await build({ ...common, entryPoints: [test ? 'src/test/engine.ts' : 'src/engine.ts'], format: 'cjs', platform: 'browser', minifySyntax: true, charset: 'ascii', write: false }), program = read(whole.outputFiles[0].text);
-const [background, session] = fs.readFileSync(at('tools/parts.txt'), 'utf8').split('\n\n').map((l) => new Set(l.split('\n').slice(1)));
-/** What is rarely used is split by subject; the first part of these has what fits no other. */
-const RARE = [/^$/, /backend\/utils\/adt\//, /backend\/(commands|catalog|statistics|rewrite|partitioning)\//, /backend\/(snowball|tsearch|utils\/mb)\/|adt\/(ts|to_ts)/, /backend\/(replication|backup|bootstrap|access\/rmgrdesc)\/|interfaces\/libpq/, /backend\/access\/(gin|gist|spgist|brin|hash)\//, /backend\/nodes\//, /src\/icu\/|runtime\/icu\.|pg_locale_icu/];
-/** The small functions of the runtime, which everything uses. The bundler may number their names, so a list would miss some. */
-const BASE = /^src\/runtime\/(?!compile|der|icu|localefile|lz4|openssl|spill|zlib|zstd)/;
-const { parts, report } = split(program, 2 + RARE.length, (name, file) => (background.has(name) || BASE.test(file) ? 0 : session.has(name) ? 1 : 2 + Math.max(0, RARE.findLastIndex((r) => r.test(file))))); if (process.argv.includes('--report')) console.log(report);
-const texts = process.argv.includes('--profile') ? [`function(module){${instrument(program)};module.load=()=>{}}`, ...parts.slice(1).map(() => 'null')] : parts;
-await Promise.all(texts.map(async (t, k) => { const r = await transform(`(globalThis[Symbol.for("postgres.engine")]??=[])[${k}]=${t}`, { minify: !plain, target: 'es2022', legalComments: 'none', charset: 'ascii' }); fs.writeFileSync(path.join(dist, `engine-${k}.mjs`), r.code); }));
-// every part has to load on its own, whatever is there already
-{ const e = ((globalThis as any)[Symbol.for('postgres.engine')] = [] as any[]); for (const k of texts.keys()) new vm.Script(fs.readFileSync(path.join(dist, `engine-${k}.mjs`), 'latin1'), { filename: `engine-${k}.mjs` }).runInThisContext(); if (texts === parts) for (const k of [...texts.keys()].slice(1)) fresh((i) => e[i]).load(k); }
-const node: Record<string, string> = { index: 'src/index.ts', cli: 'src/node/cli.ts', thread: 'src/node/thread.ts', 'worker-node': 'src/node/embedded-worker.ts' };
-const own = { ...common, format: 'esm', splitting: false } as const;
-for (const [name, file] of Object.entries(node)) await build({ ...own, entryPoints: [file], outfile: `dist/${name}.mjs`, platform: 'node' });
-for (const name of ['browser', 'worker']) await build({ ...own, entryPoints: [`src/${name}.ts`], outfile: `dist/${name}.mjs`, platform: 'browser', external: ['./engine-*.mjs'] });
+// types: only those that the public files lead to
+const types = path.join(dist, 'types'); fs.rmSync(types, { recursive: true, force: true }); const all = fs.mkdtempSync(path.join(os.tmpdir(), 'types-'));
+try {
+  // TypeScript 7 can use several checkers in parallel. Keep the engine build within one checker's memory budget.
+  const compilerOptions = Number(JSON.parse(fs.readFileSync(at('node_modules/typescript/package.json'), 'utf8')).version.split('.')[0]) >= 7 ? ['--singleThreaded'] : [];
+  const declarations = spawnSync(process.execPath, [at('node_modules/typescript/bin/tsc'), '-p', root, '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', ...compilerOptions, '--outDir', all], { stdio: 'inherit' });
+  if (declarations.error) throw declarations.error;
+  if (declarations.status !== 0) throw new Error('TypeScript declaration build failed');
+  const wanted = ['index.d.ts', 'browser.d.ts', 'worker.d.ts']; for (const f of wanted) { const text = fs.readFileSync(path.join(all, f), 'utf8').replace(/((?:from|import)\s*\(?['"])(\.[^'"]*)\.ts(['"])/g, (_m, a, p, z) => { const to = path.posix.join(path.posix.dirname(f), `${p}.d.ts`); if (!wanted.includes(to)) wanted.push(to); return `${a}${p}.js${z}`; }); fs.mkdirSync(path.dirname(path.join(types, f)), { recursive: true }); fs.writeFileSync(path.join(types, f), text); }
+  if (wanted.length > 20) throw new Error(`the public types reach into ${wanted.length} files`);
+} finally { fs.rmSync(all, { recursive: true, force: true }); }
+
+// Release the engine syntax tree before running initdb.
+const bundle = spawnSync(process.execPath, [at('tools/bundle.ts'), ...process.argv.slice(2)], {
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    GOMAXPROCS: process.env.GOMAXPROCS ?? '2',
+    GOMEMLIMIT: process.env.GOMEMLIMIT ?? '750MiB',
+  },
+});
+if (bundle.error) throw bundle.error;
+if (bundle.status !== 0) throw new Error('Engine build failed: ' + (bundle.signal ?? bundle.status));
 
 /** Read a real folder into memory. */
 function take(from: string, to: string, mem: MemoryFiles): void {
@@ -60,7 +62,7 @@ if (process.argv.includes('--template') || !fs.existsSync(path.join(dist, 'templ
       fs.mkdirSync(path.join(temp, 'bin'));
       fs.mkdirSync(path.join(temp, 'dist'));
       fs.copyFileSync(at('bin/initdb.mjs'), path.join(temp, 'bin/initdb.mjs'));
-      for (const name of ['cli.mjs', 'thread.mjs', ...texts.map((_, k) => `engine-${k}.mjs`)]) {
+      for (const name of ['cli.mjs', 'thread.mjs', ...fs.readdirSync(dist).filter(name => /^engine-\d+\.mjs$/.test(name))]) {
         fs.copyFileSync(path.join(dist, name), path.join(temp, 'dist', name));
       }
       fs.cpSync(at('share'), path.join(temp, 'share'), { recursive: true });
@@ -81,16 +83,6 @@ if (process.argv.includes('--template') || !fs.existsSync(path.join(dist, 'templ
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
-// types: only those that the public files lead to
-const types = path.join(dist, 'types'); fs.rmSync(types, { recursive: true, force: true }); const all = fs.mkdtempSync(path.join(os.tmpdir(), 'types-'));
-try {
-  const declarations = spawnSync(process.execPath, [at('node_modules/typescript/bin/tsc'), '-p', root, '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', all], { stdio: 'inherit' });
-  if (declarations.error) throw declarations.error;
-  if (declarations.status !== 0) throw new Error('TypeScript declaration build failed');
-  const wanted = ['index.d.ts', 'browser.d.ts', 'worker.d.ts']; for (const f of wanted) { const text = fs.readFileSync(path.join(all, f), 'utf8').replace(/((?:from|import)\s*\(?['"])(\.[^'"]*)\.ts(['"])/g, (_m, a, p, z) => { const to = path.posix.join(path.posix.dirname(f), `${p}.d.ts`); if (!wanted.includes(to)) wanted.push(to); return `${a}${p}.js${z}`; }); fs.mkdirSync(path.dirname(path.join(types, f)), { recursive: true }); fs.writeFileSync(path.join(types, f), text); }
-  if (wanted.length > 20) throw new Error(`the public types reach into ${wanted.length} files`);
-} finally { fs.rmSync(all, { recursive: true, force: true }); }
-
 // Re-export each bundle's own class so instanceof works across entry points.
 const errorExports = 'export { DatabaseError, isDatabaseError }';
 for (const [file, entry] of [['errors', 'index'], ['errors-browser', 'browser']]) {
